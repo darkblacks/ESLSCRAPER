@@ -9,7 +9,7 @@ import TelasEsl from './TelasEsl.vue';
 import TelaAoVivo from './TelaAoVivo.vue';
 import { useLote, fmt, ls, save, placaFmt, sugestaoComum, opcoesUnicas, inicialKm, trocarPlacaKm, consultarKm, pendenciaKm } from './useLote.js';
 
-const props = defineProps({ commitEnabled: Boolean, prepararGrupo: Function, refsEnviadas: {type:Array,default:()=>[]} });
+const props = defineProps({ commitEnabled: Boolean, prepararGrupo: Function, grupoJob: Object });
 const avisoGrupo=ref('');
 const erroGrupo=ref('');
 const adicionando=ref(false);
@@ -149,7 +149,20 @@ function pendencias(l) {
   return f;
 }
 // nota com erro também pode ser lançada de novo (retoma de onde parou)
-watch(()=>props.refsEnviadas, refs=>{ if(refs.length) linhas.value=linhas.value.filter(l=>!refs.includes(l.ref)); }, {deep:true});
+// Conserva notas não enviadas e permite corrigir/reprocessar erros do grupo.
+watch(()=>props.grupoJob, j=>{
+  if(!j) return;
+  for(const r of j.resultados||[]) {
+    const prefix='pecas:';
+    if(!r.ref.startsWith(prefix)) continue;
+    const l=linhas.value.find(n=>n.ref===r.ref.slice(prefix.length));
+    if(!l) continue;
+    l.resultado=r;
+    l.estado=({'na fila':'na fila','lançando':'lançando','lançado':'lançada','pendente':'conferir','erro':'erro','cancelado':'conferir'})[r.status]||l.estado;
+    if(r.error) l.erro=r.error;
+    else if(r.ok) l.erro='';
+  }
+}, {deep:true});
 const prontas = computed(() => linhas.value.filter((l) => l.p && ['conferir', 'erro'].includes(l.estado) && !pendencias(l).length));
 const totalLinha = (l) => (l.itens || []).reduce((a, i) => a + i.quantidade * i.valorUnitario, 0);
 const total = computed(() => prontas.value.reduce((a, l) => a + totalLinha(l), 0));
@@ -460,8 +473,8 @@ const SIT = { certo: 'ok', duvida: 'warn', nenhum: 'err' };
     </section>
 
     <TelaAoVivo :job="job" />
-    <p v-if="avisoGrupo" class="okc" role="status">{{ avisoGrupo }}</p><p v-if="erroGrupo" class="msg" role="alert">{{ erroGrupo }}</p>
     <div v-if="linhas.length" class="actionbar">
+      <span v-if="avisoGrupo" class="okc small" role="status">{{ avisoGrupo }}</span><span v-if="erroGrupo" class="msg small" role="alert">{{ erroGrupo }}</span>
       <span class="muted small">{{ linhas.length }} NF(s) · {{ prontas.length }} pronta(s) · {{ linhas.filter((l) => l.estado === 'lançada').length }} lançada(s)</span>
       <span v-if="job && !job.fim" class="small">Lançando {{ job.feitos + 1 }}/{{ job.total }}… <a class="link" @click="cancelar">parar após a atual</a></span>
       <span v-if="job?.loteId" class="small muted" title="Use este ID no Histórico para filtrar e imprimir os pedidos deste envio">{{ job.loteId }}</span>

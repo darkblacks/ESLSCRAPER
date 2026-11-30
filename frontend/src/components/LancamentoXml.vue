@@ -41,7 +41,6 @@ async function enviar(g) {
   g.enviando=true; g.erro='';
   try {
     g.job=await api.loteStart('misto',g.notas,g.nome);
-    g.enviadas=g.notas.map(n=>n.ref);
     g.notas=[];
     g.aviso='Grupo enviado para a fila.';
   } catch(e) { g.erro=e.message; } finally { g.enviando=false; }
@@ -306,8 +305,8 @@ async function imprimirTudo() {
       <div v-for="g in grupos" :key="g.id" v-show="grupoAtivo===g.id">
         <nav class="xmltabs"><button :class="{active:g.aba==='servicos'}" @click="g.aba='servicos'">Serviços</button><button :class="{active:g.aba==='pecas'}" @click="g.aba='pecas'">Peças</button></nav>
         <div v-show="!g.job || g.job.fim">
-          <LoteServicos v-show="g.aba==='servicos'" :refs-enviadas="(g.enviadas||[]).filter(r=>r.startsWith('servicos:')).map(r=>r.slice(9))" :commit-enabled="commitEnabled" :preparar-grupo="notas=>preparar(g,'servicos',notas)" />
-          <LotePecas v-show="g.aba==='pecas'" :refs-enviadas="(g.enviadas||[]).filter(r=>r.startsWith('pecas:')).map(r=>r.slice(6))" :commit-enabled="commitEnabled" :preparar-grupo="notas=>preparar(g,'pecas',notas)" />
+          <LoteServicos v-show="g.aba==='servicos'" :grupo-job="g.job" :commit-enabled="commitEnabled" :preparar-grupo="notas=>preparar(g,'servicos',notas)" />
+          <LotePecas v-show="g.aba==='pecas'" :grupo-job="g.job" :commit-enabled="commitEnabled" :preparar-grupo="notas=>preparar(g,'pecas',notas)" />
         </div>
       </div>
     </section>
