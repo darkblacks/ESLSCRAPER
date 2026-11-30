@@ -1,5 +1,5 @@
 <script setup>
-import { reactive, ref, computed, onMounted, onBeforeUnmount } from 'vue';
+import { reactive, ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { api, catalogLocal, warmCatalogs, catalogInfo, catalogLookup } from '../api.js';
 import SearchPick from './SearchPick.vue';
 import BuscaXmlChave from './BuscaXmlChave.vue';
@@ -7,7 +7,7 @@ import TelaAoVivo from './TelaAoVivo.vue';
 import TelasEsl from './TelasEsl.vue';
 import { ls, save } from './useLote.js';
 import { copy, plate, money, defaults, createGroup, detectXml, hydrate, effectiveVehicle, effectiveOs, setting, effectiveConfig, dest, needsOs, canCreateOs, value, editable, issues, build, reconcile } from './group-model.js';
-const props=defineProps({commitEnabled:Boolean});
+const props=defineProps({commitEnabled:Boolean,activeView:{type:Boolean,default:true}});
 const confirm = message => window.confirm(message);
 const groups=reactive(Array.from({length:4},(_,i)=>createGroup(i+1)));
 const prefs=reactive({pecas:{...defaults.pecas,...ls('lote_pec_padroes',{})},servicos:{...defaults.servicos,...ls('lote_srv_padroes',{})}});
@@ -18,8 +18,9 @@ const commonBranch=computed(()=>prefs.pecas.filialOs||prefs.servicos.filial||nul
 const editorCfg=computed(()=>editor.value?effectiveConfig(editor.value.g,editor.value.draft,prefs):null);
 const branchOption=id=>{const f=filiais.value.find(f=>String(f.id)===String(id));return f?{id:f.id,text:f.nome}:null;};
 function persistPrefs(){save('lote_pec_padroes',prefs.pecas);save('lote_srv_padroes',prefs.servicos);}
+watch(()=>props.activeView,visible=>{if(visible){prefs.pecas={...defaults.pecas,...ls('lote_pec_padroes',{})};prefs.servicos={...defaults.servicos,...ls('lote_srv_padroes',{})};}});
 function setCommonName(v){prefs.pecas.responsavel=v;prefs.servicos.responsavel=v;persistPrefs();}
-function setCommonBranch(id){const f=branchOption(id);prefs.pecas.filialOs=f;prefs.servicos.filial=f; if(f)prefs.pecas.filial=f.text;persistPrefs();}
+function setCommonBranch(id){const f=branchOption(id);prefs.pecas.filialOs=f;prefs.servicos.filial=f; prefs.pecas.filial=f?.text||'';persistPrefs();}
 function setEditorBranch(id){const f=branchOption(id);if(f)editor.value.draft.override.filialOs=f;else delete editor.value.draft.override.filialOs;}
 function setEditorDefault(k,v){if(v==null||v==='')delete editor.value.draft.override[k];else editor.value.draft.override[k]=v;}
 let seq=0,timer,catalogTimer,polling=false,stopped=false;
@@ -107,7 +108,7 @@ async function changeEditorType(tipo){
   if(editor.value!==e)return;
   if(!draft.p||draft.estado==='erro')throw Error(draft.erro||'Não foi possível ler como '+tipo);
   const kept={};for(const k of ['veiculo','os','km','criarOs','novaOs','responsavel','filialOs','tipo'])if(previous.override[k]!==undefined)kept[k]=previous.override[k];
-  draft.override=kept;e.draft=draft;
+  draft.override=kept;if(tipo==='servicos')delete draft.itens;else delete draft.servico;e.draft=draft;
   e.osOptions=(draft.p.osSugeridas||[]).filter(o=>o.status==='pending').map(osRef);
  }catch(err){if(editor.value===e)e.typeError=err.message;}
  finally{e.busy=false;}
@@ -257,7 +258,7 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
          <template v-if="it.acao==='cadastrar'">
           <label>Código<input v-model="it.novo.code"/></label><label>Nome<input v-model="it.novo.name"/></label>
           <label>Unidade<select v-model="it.novo.unitId"><option :value="null">Selecionar</option><option v-for="u in units" :key="u.id" :value="u.id">{{ u.nome }}</option></select></label>
-          <label>Conjunto / item<SearchPick v-model="it.setItem" :options="it.classificacao?.set?.options||[]" :search="t=>search('set-items',t)" :local-search="t=>local('set-items',t)" :placeholder="editor.g.setItem?.text||editorCfg.setItem?.text||'Selecionar classificação'" /></label>
+          <label>Conjunto / item<SearchPick v-model="it.setItem" :options="it.classificacao?.set?.options||[]" :search="t=>search('set-items',t)" :local-search="t=>local('set-items',t)" :placeholder="editor.draft.override.setItem?.text||editor.g.setItem?.text||editorCfg.setItem?.text||'Selecionar classificação'" /></label>
           <label>Grupo<SearchPick v-model="it.group" :options="it.classificacao?.group?.options||[]" :search="t=>search('groups',t)" :local-search="t=>local('groups',t)" :placeholder="editorCfg.grupo?.text||'Selecionar grupo'" /></label>
          </template>
         </div>
@@ -267,7 +268,7 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
        <p v-for="it in editor.draft.doc.itens||[]" :key="it.nItem" class="small">{{ it.codigo }} · {{ it.descricao }} · {{ it.quantidade }} × {{ money(it.valorUnitario) }}</p>
        <div class="edit-grid">
         <label>Serviço<SearchPick v-model="editor.draft.servico.produto" :options="editor.draft.p.classificacao?.service?.options||[]" :search="t=>search('products:service',t)" :local-search="t=>local('products:service',t)" :placeholder="editorCfg.produto?.text||'Selecionar serviço'" /></label>
-        <label>Conjunto / item<SearchPick v-model="editor.draft.servico.setItem" :options="editor.draft.p.classificacao?.set?.options||[]" :search="t=>search('set-items',t)" :local-search="t=>local('set-items',t)" :placeholder="editor.g.setItem?.text||editorCfg.setItem?.text||'Selecionar classificação'" /></label>
+        <label>Conjunto / item<SearchPick v-model="editor.draft.servico.setItem" :options="editor.draft.p.classificacao?.set?.options||[]" :search="t=>search('set-items',t)" :local-search="t=>local('set-items',t)" :placeholder="editor.draft.override.setItem?.text||editor.g.setItem?.text||editorCfg.setItem?.text||'Selecionar classificação'" /></label>
         <label>Valor do serviço<input type="number" step="0.01" v-model.number="editor.draft.servico.valor"/></label>
         <label>Status<select v-model="editor.draft.servico.status"><option :value="null">Padrão</option><option v-for="[v,t] in statuses" :key="v" :value="v">{{ t }}</option></select></label>
        </div>
@@ -290,7 +291,7 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
          <label>Filial da NF<select :value="editorCfg.filial" @change="editor.draft.override.filial=$event.target.value"><option value="">Padrão</option><option v-for="f in filiais" :key="f.id" :value="f.nome">{{ f.nome }}</option></select></label>
         </template>
         <label>Tipo de manutenção<select :value="setting(editor.g,editor.draft,prefs,'tipo')" @change="editor.draft.override.tipo=$event.target.value"><option v-for="[v,t] in types" :key="v" :value="v">{{ t }}</option></select></label>
-        <label>Comentário<textarea v-model="editor.draft.override.comentario" rows="2"/></label>
+        <label>Comentário<textarea :value="editorCfg.comentario||''" @input="setEditorDefault('comentario',$event.target.value)" rows="2"/></label>
        </div>
       </details>
       <p v-if="issues(editor.g,editor.draft,prefs).length" class="warnc">Pendências: {{ issues(editor.g,editor.draft,prefs).join(' · ') }}</p>
