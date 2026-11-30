@@ -42,7 +42,14 @@ export function effectiveOs(g,n) {
  const os=n.override.os!==undefined?n.override.os:(g.os||n.osSugerida);
  return os&&(!v||plate(v.placa||v.text)===plate(os.placa))?os:null;
 }
+// Mesma resolução para exibição, validação e payload: nota > padrões do tipo > padrão compartilhado.
 export const setting=(g,n,p,k)=>n.override[k]??p[n.tipo][k];
+export function effectiveConfig(g,n,p) {
+ const base=p[n.tipo], o=n.override||{};
+ const responsavel=String(o.responsavel??(base.responsavel||p[n.tipo==='pecas'?'servicos':'pecas']?.responsavel||'')).trim();
+ const filialOs=o.filialOs??((n.tipo==='pecas'?base.filialOs:base.filial)||p.pecas.filialOs||p.servicos.filial||null);
+ return {...base,...o,responsavel,filialOs,filial:n.tipo==='pecas'?(o.filial||n.p?.filial||base.filial||filialOs?.text||''):filialOs};
+}
 export const dest=(g,n,p)=>n.tipo==='servicos'?'os':n.override.destino??(g.aplicarOs?'os':'estoque');
 export const needsOs=(g,p)=>g.aplicarOs||g.notas.some(n=>n.p&&n.estado!=='lançada'&&dest(g,n,p)==='os');
 export const canCreateOs=(g,n)=>n.override.criarOs??g.criarOs;
@@ -53,7 +60,7 @@ export function issues(g,n,p) {
  if(!n.p) return [n.erro||'Aguardando leitura'];
  if(n.duplicadoLocal) return ['XML repetido na bancada'];
  if(n.estado==='bloqueada'&&!n.override.refazer&&!n.override.corrigir&&!n.override.completar) return [n.p.duplicidade?.motivos?.join(' ')||'Nota já lançada'];
- const f=[], d=n.doc, cfg=p[n.tipo], os=effectiveOs(g,n), v=effectiveVehicle(g,n), km=kmFor(g,n);
+ const f=[], d=n.doc, cfg=effectiveConfig(g,n,p), os=effectiveOs(g,n), v=effectiveVehicle(g,n), km=kmFor(g,n);
  if(n.override.completar){
    if(n.tipo!=='pecas'||!n.p.duplicidade?.completavel||n.override.refazer||n.override.corrigir)f.push('Complemento não autorizado');
    if(dest(g,n,p)!=='os'||(!os&&!(n.override.novaOs&&canCreateOs(g,n))))f.push('Selecionar OS existente ou criar nova para o complemento');
@@ -68,12 +75,12 @@ export function issues(g,n,p) {
    const options=(n.p.osSugeridas||[]).filter(o=>o.status==='pending'&&plate(o.placa)===plate(v?.placa));
    if(!os&&!n.override.novaOs&&(options.length>1||(g.veiculo&&plate(g.veiculo.placa)===plate(v?.placa)&&g.osOptions.length>1)))f.push('Escolher OS aberta');
    if(!os&&canCreateOs(g,n)&&!cfg.responsavel)f.push('Responsável (configurações)');
-   if(!os&&canCreateOs(g,n)&&!(n.tipo==='pecas'?cfg.filialOs:cfg.filial))f.push('Filial da OS (configurações)');
+   if(!os&&canCreateOs(g,n)&&!cfg.filialOs?.id)f.push('Filial da OS (configurações)');
    if(!os&&km&&(!/^\d+$/.test(km)||!Number.isSafeInteger(Number(km))))f.push('Hodômetro inválido');
    if(!os&&n.kmCorrecao){const r=n.kmCorrecao;if(!km||!n.kmConfirmado||r.conflitante||(r.min!=null&&Number(km)<r.min)||(r.max!=null&&Number(km)>r.max))f.push('Conferir hodômetro solicitado pelo ESL');}
  }
  if(n.tipo==='pecas'){
-   if(!(n.override.filial||n.p.filial||cfg.filial))f.push('Filial da NF');
+   if(!cfg.filial)f.push('Filial da NF');
    if(!d.emitente?.cnpj)f.push('CNPJ do fornecedor');
    if(!cfg.almoxarifado?.id)f.push('Almoxarifado (configurações)');
    if(!n.itens.length)f.push('Itens da nota');
@@ -92,15 +99,15 @@ export function issues(g,n,p) {
 }
 export function build(g,n,p,units=[]) {
  const f=issues(g,n,p);if(f.length)throw Error('NF '+n.doc?.numero+': '+f.join(', '));
- const cfg=p[n.tipo],d=n.doc, v=effectiveVehicle(g,n), selected=effectiveOs(g,n), km=kmFor(g,n);
+ const cfg=effectiveConfig(g,n,p),d=n.doc, v=effectiveVehicle(g,n), selected=effectiveOs(g,n), km=kmFor(g,n);
  const fornecedor={id:n.fornecedor.id,nome:n.fornecedor.text};
- const filialOs=n.tipo==='pecas'?cfg.filialOs:cfg.filial;
+ const filialOs=cfg.filialOs;
  const os=dest(g,n,p)==='estoque'?{modo:'nenhuma'}:selected?{modo:'existente',id:selected.id}:{
    modo:'auto',placa:plate(v.placa),criarSeNaoHouver:canCreateOs(g,n),novaForcada:n.override.novaOs===true,
-   nova:{odometer:km||null,corporationId:filialOs?.id,corporationText:filialOs?.text,maintenanceType:setting(g,n,p,'tipo'),date:n.tipo==='pecas'?n.p.date:d.date,time:n.tipo==='pecas'?n.p.time:d.time,workshopType:cfg.oficina||'outsourced',oficinaId:fornecedor.id,oficinaText:fornecedor.nome,receptionResponsible:cfg.responsavel,description:'Serviços - '+fornecedor.nome}
+   nova:{odometer:km||null,corporationId:filialOs?.id,corporationText:filialOs?.text,maintenanceType:cfg.tipo,date:n.tipo==='pecas'?n.p.date:d.date,time:n.tipo==='pecas'?n.p.time:d.time,workshopType:cfg.oficina||'outsourced',oficinaId:fornecedor.id,oficinaText:fornecedor.nome,receptionResponsible:cfg.responsavel,description:(n.tipo==='pecas'?'Peças - ':'Serviços - ')+fornecedor.nome}
  };
  let payload;
- if(n.tipo==='pecas')payload={nf:d,date:n.p.date,time:n.p.time,fornecedor,os,filial:n.override.filial||n.p.filial||cfg.filial,almoxarifado:{id:cfg.almoxarifado.id,nome:cfg.almoxarifado.text},tipoEntrada:n.override.refazer?'pedido':setting(g,n,p,'tipoNf'),refazerComoPedido:!!n.override.refazer,corrigirPedido:!!n.override.corrigir,completarOsBaixa:!!n.override.completar,condicaoPagamento:n.override.condicao|| (cfg.condicao!=='auto'?cfg.condicao:n.p.pagamento?.condicao)||'A PRAZO',baixa:{employeeId:cfg.solicitante?.id,employeeText:cfg.solicitante?.text},comentarioOs:cfg.comentarioOs,comentarioNf:n.override.comentario||'',itens:n.itens.map(it=>{
+ if(n.tipo==='pecas')payload={nf:d,date:n.p.date,time:n.p.time,fornecedor,os,filial:cfg.filial,almoxarifado:{id:cfg.almoxarifado.id,nome:cfg.almoxarifado.text},tipoEntrada:n.override.refazer?'pedido':setting(g,n,p,'tipoNf'),refazerComoPedido:!!n.override.refazer,corrigirPedido:!!n.override.corrigir,completarOsBaixa:!!n.override.completar,condicaoPagamento:n.override.condicao|| (cfg.condicao!=='auto'?cfg.condicao:n.p.pagamento?.condicao)||'A PRAZO',baixa:{employeeId:cfg.solicitante?.id,employeeText:cfg.solicitante?.text},comentarioOs:cfg.comentarioOs,comentarioNf:cfg.comentario||'',itens:n.itens.map(it=>{
    const acao=it.acao||(cfg.duvida==='cadastrar'?'cadastrar':'');
    const set=it.setItem||g.setItem||cfg.setItem,grp=it.group||cfg.grupo;
    return {nItem:it.nItem,cProd:it.cProd,descricao:it.descricao,quantidade:it.quantidade,valorUnitario:it.valorUnitario,desconto:it.desconto,frete:it.frete,acao,produto:acao==='existente'?it.produto:null,novo:acao==='cadastrar'?{...it.novo,unitText:units.find(u=>String(u.id)===String(it.novo.unitId))?.nome||it.novo.unitText,setItemId:set.id,setItemText:set.text,groupId:grp.id,groupText:grp.text}:null};
