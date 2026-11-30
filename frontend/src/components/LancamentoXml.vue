@@ -1,68 +1,14 @@
 <script setup>
 // Lançamento automatizado de XML — duas abas independentes (o tipo é escolhido ANTES do upload).
-import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'vue';
+import { ref, reactive, computed } from 'vue';
 import { api } from '../api.js';
 import LoteServicos from './LoteServicos.vue';
 import LotePecas from './LotePecas.vue';
+import GroupWorkbench from './GroupWorkbench.vue';
 
 defineProps({ commitEnabled: Boolean });
 
 const aba = ref('grupos');
-let seq = 0;
-const grupos = ref([{ id: ++seq, nome: 'Grupo 1', aba: 'servicos', notas: [] }]);
-const grupoAtivo = ref(1);
-const grupo = computed(() => grupos.value.find(g => g.id === grupoAtivo.value));
-function novoGrupo() {
-  const id = ++seq;
-  grupos.value.push({ id, nome: 'Grupo '+id, aba: 'servicos', notas: [] });
-  grupoAtivo.value = id;
-}
-const resumoGrupo = ref(null);
-async function preparar(g, tipo, notas) {
-  if (!notas.length) throw new Error('Nenhum documento pronto para adicionar.');
-  const incoming = JSON.parse(JSON.stringify(notas)).map(n => ({...n, tipo, ref: tipo+':'+n.ref}));
-  const updates = new Map(incoming.map(n=>[n.ref,n]));
-  g.notas = g.notas.map(n=>{ const replacement=updates.get(n.ref); updates.delete(n.ref); return replacement || n; });
-  g.notas.push(...updates.values());
-  g.aviso = incoming.length+' documento(s) confirmado(s) no grupo. Total: '+g.notas.length+'.';
-  g.erro='';
-  await nextTick();
-  resumoGrupo.value?.scrollIntoView({behavior:'smooth',block:'start'});
-  return g.notas.length;
-}
-function mover(g,i,d) {
-  const j=i+d;
-  if(j<0 || j>=g.notas.length) return;
-  [g.notas[i],g.notas[j]]=[g.notas[j],g.notas[i]];
-}
-async function enviar(g) {
-  if(g.enviando || !g.notas.length || (g.job && !g.job.fim)) return;
-  if(!confirm('Enviar '+g.notas.length+' documento(s) para o ESL na ordem indicada?')) return;
-  g.enviando=true; g.erro='';
-  try {
-    g.job=await api.loteStart('misto',g.notas,g.nome);
-    g.notas=[];
-    g.aviso='Grupo enviado para a fila.';
-  } catch(e) { g.erro=e.message; } finally { g.enviando=false; }
-}
-const jobs = ref([]);
-let timer;
-let consultando=false;
-async function atualizarGrupos() {
-  if(consultando) return;
-  consultando=true;
-  try {
-    jobs.value=await api.lotes();
-    for(const g of grupos.value) if(g.job) g.job=jobs.value.find(j=>j.id===g.job.id)||g.job;
-    if(detalhes.value && !detalhes.value.fim) await abrirJob(detalhes.value);
-  } catch {} finally { consultando=false; }
-}
-onMounted(()=>{ atualizarGrupos(); timer=setInterval(atualizarGrupos,2500); });
-onBeforeUnmount(()=>clearInterval(timer));
-const detalhes = ref(null);
-async function abrirJob(j) { try { detalhes.value=await api.loteStatus(j.id); } catch(e) { aviso.value=e.message; } }
-async function cancelarJob(j) { if(confirm('Parar este grupo após a nota atual?')) { await api.loteCancel(j.id); await atualizarGrupos(); } }
-const numeroNota = n => n.payload.nf?.numero || n.payload.doc?.numero || n.ref;
 const historico = ref(null);
 const ST = { concluido: ['ok', 'concluído'], em_andamento: ['warn', 'em andamento'], erro: ['err', 'incompleto'] };
 
@@ -189,9 +135,9 @@ async function imprimirTudo() {
 <template>
   <div class="xml">
     <nav class="xmltabs">
-      <button :class="{ active: aba === 'grupos' }" @click="trocar('grupos')">Central de grupos</button>
-      <button :class="{ active: aba === 'servicos' }" @click="trocar('servicos')">XML de Serviços</button>
-      <button :class="{ active: aba === 'pecas' }" @click="trocar('pecas')">XML de Peças</button>
+      <button :class="{ active: aba === 'grupos' }" @click="trocar('grupos')">Bancada de lançamentos</button>
+      <button :class="{ active: aba === 'servicos' }" @click="trocar('servicos')">Serviços (legado)</button>
+      <button :class="{ active: aba === 'pecas' }" @click="trocar('pecas')">Peças (legado)</button>
       <span class="spacer" />
       <button class="ghost" @click="verHistorico">{{ historico ? 'Fechar histórico' : 'Histórico' }}</button>
     </nav>
@@ -261,64 +207,10 @@ async function imprimirTudo() {
       </table>
     </section>
 
-    <section v-show="aba === 'grupos'" class="central-grupos">
-      <section class="card">
-        <h3>Central de lançamentos</h3>
-        <p class="muted">Até 4 grupos simultâneos · notas de cada grupo em sequência</p>
-        <div class="workers-grid">
-          <article v-for="slot in 4" :key="slot" class="worker-card">
-            <b>Scraper {{ slot }}</b>
-            <template v-if="jobs.find(j=>j.worker===slot && !j.fim && j.estado==='executando')">
-              <p>{{ jobs.find(j=>j.worker===slot && !j.fim && j.estado==='executando').nome || 'Lote' }}</p>
-              <span class="badge ready">Executando</span>
-            </template>
-            <span v-else class="muted">Sem grupo desta sessão</span>
-          </article>
-        </div>
-        <div v-for="j in jobs" :key="j.id" class="grupo-job">
-          <div class="row"><b>{{ j.nome || j.loteId }}</b><span class="badge">{{ j.estado }}</span><span class="spacer"/><span>{{ j.feitos }}/{{ j.total }}</span><button class="ghost" @click="abrirJob(j)">Detalhes / tela</button><button v-if="!j.fim" class="ghost" @click="cancelarJob(j)">Cancelar</button></div>
-          <progress :value="j.feitos" :max="j.total"/>
-          <small v-if="j.erro" class="msg">{{ j.erro }}</small>
-        </div>
-        <div v-if="detalhes" class="card">
-          <div class="row"><b>{{ detalhes.nome || detalhes.loteId }}</b><span class="spacer"/><button class="ghost" @click="abrirJob(detalhes)">Atualizar</button><button class="ghost" @click="detalhes=null">Fechar</button></div>
-          <p v-for="r in detalhes.resultados" :key="r.ref">{{ detalhes.documentos?.find(d=>d.ref===r.ref)?.numero || r.ref }} · {{ r.status }} {{ r.error || '' }}</p>
-          <img v-if="detalhes.ultimaTela" style="max-width:100%" :src="'data:image/jpeg;base64,'+detalhes.ultimaTela.img"/>
-        </div>
-      </section>
-      <section ref="resumoGrupo" class="card grupo-resumo">
-        <div class="row"><h3>Preparar grupos</h3><span class="spacer"/><button @click="novoGrupo">+ Novo grupo</button></div>
-        <div class="row grupo-tabs"><button v-for="g in grupos" :key="g.id" :class="{ghost: grupoAtivo!==g.id}" @click="grupoAtivo=g.id">{{ g.nome }}</button></div>
-        <template v-if="grupo">
-          <label>Nome do grupo<input v-model="grupo.nome" maxlength="100"/></label>
-          <h4>Sequência de lançamento · {{ grupo.notas.length }} documento(s)</h4>
-          <p class="muted small">Importe e confira as notas abaixo. Depois, adicione-as ao grupo e lance a sequência.</p>
-          <div v-for="(n,i) in grupo.notas" :key="n.ref" class="nota-resumo">
-            <div class="row"><b>{{ i+1 }}. {{ n.tipo==='pecas'?'NF-e':'NFS-e' }} {{ numeroNota(n) }}</b><span class="spacer"/><button class="ghost" :disabled="i===0" @click="mover(grupo,i,-1)">↑</button><button class="ghost" :disabled="i===grupo.notas.length-1" @click="mover(grupo,i,1)">↓</button><button class="ghost" @click="grupo.notas.splice(i,1)">Remover</button></div>
-            <div>{{ n.payload.fornecedor?.nome }} · {{ n.payload.os?.placa || (n.payload.os?.id ? 'OS ID '+n.payload.os.id : 'Estoque') }}</div>
-          </div>
-          <button :disabled="!commitEnabled || !grupo.notas.length || grupo.enviando || (grupo.job && !grupo.job.fim)" @click="enviar(grupo)">Lançar grupo</button>
-          <p v-if="grupo.aviso" role="status" class="okc">{{ grupo.aviso }}</p>
-          <p v-if="grupo.erro" role="alert" class="msg">{{ grupo.erro }}</p>
-        </template>
-      </section>
-      <div v-for="g in grupos" :key="g.id" v-show="grupoAtivo===g.id">
-        <nav class="xmltabs"><button :class="{active:g.aba==='servicos'}" @click="g.aba='servicos'">Serviços</button><button :class="{active:g.aba==='pecas'}" @click="g.aba='pecas'">Peças</button></nav>
-        <div v-show="!g.job || g.job.fim">
-          <LoteServicos v-show="g.aba==='servicos'" :grupo-job="g.job" :commit-enabled="commitEnabled" :preparar-grupo="notas=>preparar(g,'servicos',notas)" />
-          <LotePecas v-show="g.aba==='pecas'" :grupo-job="g.job" :commit-enabled="commitEnabled" :preparar-grupo="notas=>preparar(g,'pecas',notas)" />
-        </div>
-      </div>
-    </section>
+    <GroupWorkbench v-show="aba === 'grupos'" :commit-enabled="commitEnabled" />
     <KeepAlive>
       <LoteServicos v-if="aba === 'servicos'" :commit-enabled="commitEnabled" />
       <LotePecas v-else-if="aba === 'pecas'" :commit-enabled="commitEnabled" />
     </KeepAlive>
   </div>
 </template>
-
-<style scoped>
-.workers-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;margin:16px 0}
-.worker-card,.nota-resumo,.grupo-job{border:1px solid #8190a344;border-radius:12px;padding:14px;margin:8px 0}
-.worker-card{display:grid;gap:8px}.grupo-tabs{flex-wrap:wrap;margin:12px 0}.grupo-job progress{width:100%}.central-grupos{display:grid;gap:14px}.grupo-resumo{scroll-margin-top:90px}
-</style>

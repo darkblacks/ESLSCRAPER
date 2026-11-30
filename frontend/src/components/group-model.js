@@ -48,12 +48,15 @@ export const editable=n=>['conferir','erro','pendente','cancelado'].includes(n.e
 export function kmFor(g,n) { return String((n.override.km??(n.kmCorrecao?n.km:g.km))||'').trim(); }
 export function issues(g,n,p) {
  if(!n.p) return [n.erro||'Aguardando leitura'];
+ if(n.duplicadoLocal) return ['XML repetido na bancada'];
  if(n.estado==='bloqueada'&&!n.override.refazer&&!n.override.corrigir) return [n.p.duplicidade?.motivos?.join(' ')||'Nota já lançada'];
  const f=[], d=n.doc, cfg=p[n.tipo], os=effectiveOs(g,n), v=effectiveVehicle(g,n), km=kmFor(g,n);
  if(!d.numero)f.push('Número da nota');if(!(n.tipo==='pecas'?n.p.date:d.date))f.push('Data de emissão');
  if(!n.fornecedor?.id)f.push('Fornecedor');
  if(dest(g,n,p)==='os'){
    if(!os&&!v?.placa)f.push('Veículo ou OS');
+   const options=(n.p.osSugeridas||[]).filter(o=>o.status==='pending'&&plate(o.placa)===plate(v?.placa));
+   if(!os&&(options.length>1||(g.veiculo&&plate(g.veiculo.placa)===plate(v?.placa)&&g.osOptions.length>1)))f.push('Escolher OS aberta');
    if(!os&&cfg.criarOs&&!cfg.responsavel)f.push('Responsável (configurações)');
    if(!os&&cfg.criarOs&&!(n.tipo==='pecas'?cfg.filialOs:cfg.filial))f.push('Filial da OS (configurações)');
    if(!os&&km&&(!/^\d+$/.test(km)||!Number.isSafeInteger(Number(km))))f.push('Hodômetro inválido');
@@ -101,6 +104,7 @@ export function reconcile(g,j) {
    if(n.resultado?.status===r.status&&JSON.stringify(n.resultado)===JSON.stringify(r))continue;
    n.estado=({'na fila':'na fila','lançando':'lançando','lançado':'lançada','erro':'erro','pendente':'pendente','cancelado':'cancelado'})[r.status]||n.estado;
    n.resultado=r;n.erro=r.error||'';
+   if(r.osAbertas?.length) n.p.osSugeridas=r.osAbertas;
    if(r.hodometroCorrecao){n.kmCorrecao=r.hodometroCorrecao;n.kmConfirmado=false;n.km='';delete n.override.km;}
  }
 }

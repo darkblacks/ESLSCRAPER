@@ -356,3 +356,5 @@ a.badge { text-decoration: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+body{background:#0d121b}.bg-swirl{display:none}main{max-width:1800px}.topbar{background:#111722;backdrop-filter:none}.maintabs,.tab-ink{box-shadow:none}

@@ -1,6 +1,6 @@
 <script setup>
 import { reactive, ref, computed, onMounted, onBeforeUnmount } from 'vue';
-import { api, catalogLocal, warmCatalogs, catalogInfo } from '../api.js';
+import { api, catalogLocal, warmCatalogs, catalogInfo, catalogLookup } from '../api.js';
 import SearchPick from './SearchPick.vue';
 import BuscaXmlChave from './BuscaXmlChave.vue';
 import TelaAoVivo from './TelaAoVivo.vue';
@@ -11,12 +11,12 @@ const groups=reactive(Array.from({length:4},(_,i)=>createGroup(i+1)));
 const prefs=reactive({pecas:{...defaults.pecas,...ls('lote_pec_padroes',{})},servicos:{...defaults.servicos,...ls('lote_srv_padroes',{})}});
 const settings=ref(null), editor=ref(null), live=ref(null), sync=ref(false), globalError=ref('');
 const units=ref([]), filiais=ref([]), jobs=ref([]);
-let seq=0,timer,polling=false,stopped=false;
+let seq=0,timer,catalogTimer,polling=false,stopped=false;
 const active=g=>g.sending||!!(g.job&&!g.job.fim);
 const refId=()=>globalThis.crypto?.randomUUID?.()||'nf-'+Date.now()+'-'+(++seq);
-const map=(k,r)=>({id:r.id,text:k==='vehicles'?r.placa:r.text||r.nome,placa:r.placa,sub:[r.modelo,r.codigo,r.grupo,r.documento].filter(Boolean).join(' · ')});
+const map=(k,r)=>({id:r.id,text:k==='vehicles'?r.placa:r.text||r.nome,placa:r.placa,sub:[r.modelo,r.codigo,r.grupo,r.documento,r.frota].filter(Boolean).join(' · ')});
 const local=(k,t)=>catalogLocal(k,t).map(r=>map(k,r));
-const search=(k,t)=>({vehicles:()=>api.vehicles(t),people:()=>api.people(t),employees:()=>api.employees(t),'set-items':()=>api.setItems(t),groups:()=>api.groups(t),warehouses:()=>api.warehouses(t),'products:part':()=>api.products(t,'part'),'products:service':()=>api.products(t,'service')}[k]()).then(rows=>rows.map(r=>map(k,r)));
+const search=(k,t)=>catalogLookup(k,t).then(rows=>rows.map(r=>map(k,r)));
 const types=[['corrective','Corretiva'],['preventive','Preventiva'],['preparation','Preparação'],['damage','Avaria'],['reform','Reforma'],['help','Socorro']];
 const statuses=[['fixed','Consertou / completou'],['cleaned','Lavou / limpou'],['regulated','Regulou / reparou'],['changed','Trocou'],['verified','Verificou']];
 const payments=['A PRAZO','CARTAO CREDITO','A VISTA'];
@@ -29,8 +29,8 @@ const canSend=g=>!active(g)&&!g.loading&&remaining(g).length>0&&remaining(g).eve
 const osRef=o=>({id:o.id,text:'OS '+o.numero,placa:o.placa});
 async function loadOs(target,v){
  target.os=null;target.osOptions=[];
- if(!v?.placa)return;
  const token=(target.osReq||0)+1;target.osReq=token;
+ if(!v?.placa)return;
  try { const rows=await api.serviceOrders(v.placa,'pending');if(target.osReq!==token)return;target.osOptions=rows.filter(o=>plate(o.placa)===plate(v.placa)).map(osRef);if(target.osOptions.length===1)target.os=target.osOptions[0]; }
  catch(e){if(target.osReq===token)target.osError=e.message;}
 }
@@ -71,11 +71,12 @@ function openEditor(g,n){
  e.osOptions=(n.p.osSugeridas||[]).filter(o=>o.status==='pending'&&(!v||plate(o.placa)===plate(v.placa))).map(osRef);
  if(g.osOptions.length&&v&&plate(g.veiculo?.placa)===plate(v.placa))e.osOptions=g.osOptions;
  const selected=effectiveOs(g,e.draft);if(selected&&!e.osOptions.some(o=>String(o.id)===String(selected.id)))e.osOptions.push(selected);
+ if(v?.placa) { const token=++e.osReq;api.serviceOrders(v.placa,'pending').then(rows=>{if(e.osReq===token)e.osOptions=rows.filter(o=>plate(o.placa)===plate(v.placa)).map(osRef);}).catch(err=>{if(e.osReq===token)e.osError=err.message;}); }
 }
 async function editVehicle(e,v){
  e.draft.override.veiculo=v;e.draft.override.os=null;e.draft.override.km='';e.draft.kmCorrecao=null;e.draft.kmConfirmado=false;e.osOptions=[];
- if(!v?.placa)return;
  const token=++e.osReq;
+ if(!v?.placa)return;
  try{const rows=await api.serviceOrders(v.placa,'pending');if(e.osReq!==token)return;e.osOptions=rows.filter(o=>plate(o.placa)===plate(v.placa)).map(osRef);if(e.osOptions.length===1)e.draft.override.os=e.osOptions[0];}
  catch(err){if(e.osReq===token)e.osError=err.message;}
 }
@@ -88,7 +89,7 @@ function move(g,i,d){if(active(g)||i+d<0||i+d>=g.notas.length)return;[g.notas[i]
 function remove(g,n){if(!active(g))g.notas=g.notas.filter(x=>x!==n);}
 function recover(g,n,kind){
  if(n.duplicadoLocal||active(g))return;
- n.override[kind]=true;n.estado='conferir';n.erro='';openEditor(g,n);
+ openEditor(g,n);if(editor.value){editor.value.draft.override[kind]=true;editor.value.draft.estado='conferir';editor.value.draft.erro='';}
 }
 async function launch(g){
  if(!canSend(g)||!props.commitEnabled)return;
@@ -118,8 +119,8 @@ async function refresh(force=false){
  catch(e){globalError.value='Catálogo: '+e.message;}finally{sync.value=false;}
 }
 function saveSettings(){Object.assign(prefs,copy(settings.value));save('lote_pec_padroes',prefs.pecas);save('lote_srv_padroes',prefs.servicos);settings.value=null;}
-onMounted(()=>{refresh();poll();timer=setInterval(poll,2200);});
-onBeforeUnmount(()=>{stopped=true;clearInterval(timer);});
+onMounted(()=>{refresh();poll();timer=setInterval(poll,2200);catalogTimer=setInterval(()=>refresh(),10*60000);});
+onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTimer);});
 </script>
 
 <template>
