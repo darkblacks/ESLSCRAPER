@@ -27,3 +27,18 @@ test('complemento exige autorização específica, OS existente e peça cadastra
  n.override.destino='estoque';assert.throws(()=>build(g,n,p),/OS existente/);
  n.override.destino='os';n.p.duplicidade.completavel.osId=123;assert.throws(()=>build(g,n,p),/mesma OS/);
 });
+
+test('complemento cria nova OS explicitamente mesmo com OS 3657 selecionada e outras abertas',()=>{
+ const g=createGroup(1),n=part(),p=cfg();
+ g.veiculo={id:99,placa:'FPB7D72'};g.os={id:3657,placa:'FPB7D72'};g.osOptions=[g.os,{id:3658,placa:'FPB7D72'}];
+ n.p.duplicidade={bloqueado:true,completavel:{invoiceId:55}};
+ n.override={completar:true,destino:'os',criarOs:true,novaOs:true};
+ assert.equal(effectiveOs(g,n),null);
+ const payload=build(g,n,p).payload;
+ assert.equal(payload.completarOsBaixa,true);
+ assert.equal(payload.os.modo,'auto');
+ assert.equal(payload.os.novaForcada,true);
+ assert.equal(payload.os.placa,'FPB7D72');
+ n.p.duplicidade.completavel.osId=3657;
+ assert.throws(()=>build(g,n,p),/mesma OS/);
+});
