@@ -42,3 +42,36 @@ test('complemento cria nova OS explicitamente mesmo com OS 3657 selecionada e ou
  n.p.duplicidade.completavel.osId=3657;
  assert.throws(()=>build(g,n,p),/mesma OS/);
 });
+
+test('padrões compartilhados de serviços preenchem nova OS de peças sem apagar preferências',()=>{
+ const g=createGroup(1),n=part(),p=cfg();g.veiculo={placa:'FPB7D72'};g.aplicarOs=true;g.criarOs=true;
+ p.pecas.responsavel='';p.pecas.filialOs=null;
+ p.servicos.responsavel='Victor';p.servicos.filial={id:21,text:'SBC'};
+ assert.deepEqual(issues(g,n,p),[]);
+ const os=build(g,n,p).payload.os.nova;
+ assert.equal(os.receptionResponsible,'Victor');assert.equal(os.corporationId,21);
+ assert.equal(p.pecas.responsavel,'');
+});
+test('avançado da NF elimina as três pendências e envia exatamente os valores editados',()=>{
+ const g=createGroup(1),n=part(),p=copy(defaults);
+ g.veiculo={placa:'FPB7D72'};g.aplicarOs=true;g.criarOs=true;
+ assert.ok(issues(g,n,p).includes('Responsável (configurações)'));
+ assert.ok(issues(g,n,p).includes('Filial da OS (configurações)'));
+ assert.ok(issues(g,n,p).includes('Almoxarifado (configurações)'));
+ n.override={responsavel:'R',filialOs:{id:10,text:'SBC'},almoxarifado:{id:22,text:'PEÇAS SBC'},solicitante:{id:30,text:'Pessoa'},oficina:'own',condicao:'auto',comentarioOs:'OS test'};
+ n.p.pagamento={condicao:'A VISTA'};
+ assert.deepEqual(issues(g,n,p),[]);
+ const x=build(g,n,p).payload;
+ assert.equal(x.os.nova.receptionResponsible,'R');assert.equal(x.os.nova.corporationId,10);
+ assert.equal(x.filial,'SBC');assert.deepEqual(x.almoxarifado,{id:22,nome:'PEÇAS SBC'});
+ assert.equal(x.baixa.employeeId,30);assert.equal(x.os.nova.workshopType,'own');
+ assert.equal(x.condicaoPagamento,'A VISTA');assert.equal(x.comentarioOs,'OS test');
+ assert.equal(p.pecas.almoxarifado,null);
+});
+test('serviços usam nome e filial compartilhados de peças e aceitam override individual',()=>{
+ const g=createGroup(1),n=svc(),p=cfg();g.veiculo={placa:'FPB7D72'};g.criarOs=true;
+ p.servicos.responsavel='';p.servicos.filial=null;
+ const a=build(g,n,p).payload;assert.equal(a.os.nova.receptionResponsible,'R');assert.equal(a.os.nova.corporationId,1);
+ n.override.responsavel='Individual';n.override.filialOs={id:9,text:'Outra'};
+ const b=build(g,n,p).payload;assert.equal(b.os.nova.receptionResponsible,'Individual');assert.equal(b.os.nova.corporationId,9);
+});
