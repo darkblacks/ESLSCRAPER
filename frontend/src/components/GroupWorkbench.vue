@@ -4,9 +4,11 @@ import { api, catalogLocal, warmCatalogs, catalogInfo, catalogLookup } from '../
 import SearchPick from './SearchPick.vue';
 import BuscaXmlChave from './BuscaXmlChave.vue';
 import TelaAoVivo from './TelaAoVivo.vue';
+import TelasEsl from './TelasEsl.vue';
 import { ls, save } from './useLote.js';
 import { copy, plate, money, defaults, createGroup, detectXml, hydrate, effectiveVehicle, effectiveOs, setting, dest, value, editable, issues, build, reconcile } from './group-model.js';
 const props=defineProps({commitEnabled:Boolean});
+const confirm = message => window.confirm(message);
 const groups=reactive(Array.from({length:4},(_,i)=>createGroup(i+1)));
 const prefs=reactive({pecas:{...defaults.pecas,...ls('lote_pec_padroes',{})},servicos:{...defaults.servicos,...ls('lote_srv_padroes',{})}});
 const settings=ref(null), editor=ref(null), live=ref(null), sync=ref(false), globalError=ref('');
@@ -36,7 +38,8 @@ async function loadOs(target,v){
 }
 function groupVehicle(g,v){g.veiculo=v;g.osError='';g.km='';loadOs(g,v);}
 async function preview(g,n,tipo){
- n.tipo=tipo;n.estado='lendo';n.erro='';
+ if(active(g)||n.estado==='lendo'&&n.p)return;
+ n.tipo=tipo;n.estado='lendo';n.erro='';n.duplicadoLocal=false;delete n.p;delete n.doc;
  try{
   const p=await (tipo==='pecas'?api.xmlPecasPreview:api.xmlServicosPreview)({name:n.arquivo,content:n.xml});
   if(!p.ok)throw Error(p.error||'Não foi possível interpretar o XML.');
@@ -134,12 +137,12 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
   <div class="bench-grid">
    <article v-for="g in groups" :key="g.id" class="work-group">
     <header class="group-head"><h3>Grupo 0{{ g.id }}</h3><span class="badge" :class="active(g)?'ready':'ok'">{{ g.job&&!g.job.fim ? (g.job.worker?'Worker '+g.job.worker+' · '+g.job.estado:g.job.estado):'Disponível' }}</span></header>
-    <div class="group-fields" :class="{locked:active(g)}">
+    <fieldset class="group-fields" :disabled="active(g)" :class="{locked:active(g)}">
      <label>Veículo<SearchPick :model-value="g.veiculo" @update:model-value="v=>groupVehicle(g,v)" :local-search="t=>local('vehicles',t)" :search="t=>search('vehicles',t)" placeholder="Placa ou frota" /><button v-if="g.veiculo" type="button" class="text-btn" @click="groupVehicle(g,null)">Limpar</button></label>
      <label>OS <span class="muted">(opcional)</span><select v-model="g.os"><option :value="null">Automática pela placa</option><option v-for="o in g.osOptions" :key="o.id" :value="o">{{ o.text }}</option></select></label>
      <label>Conjunto / item padrão<SearchPick v-model="g.setItem" :local-search="t=>local('set-items',t)" :search="t=>search('set-items',t)" placeholder="Classificação" /><button v-if="g.setItem" type="button" class="text-btn" @click="g.setItem=null">Limpar</button></label>
      <label>Hodômetro <span class="muted">(opcional)</span><input v-model.trim="g.km" inputmode="numeric" placeholder="Não informado" /></label>
-    </div>
+    </fieldset>
     <p v-if="g.osError" class="msg">{{ g.osError }}</p>
     <label class="upload-mini" :class="{locked:active(g)||g.loading}" @dragover.prevent @drop.prevent="add(g,$event.dataTransfer.files)">
      <input type="file" hidden accept=".xml" multiple :disabled="active(g)||g.loading" @change="add(g,$event.target.files);$event.target.value=''" />
@@ -165,6 +168,7 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
       <small v-if="n.p&&editable(n)&&issues(g,n,prefs).length" class="warnc block">{{ issues(g,n,prefs).join(' · ') }}</small>
       <button v-if="n.estado==='bloqueada'&&n.p?.duplicidade?.refazivel&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'refazer')">Refazer como Pedido</button>
       <button v-if="n.estado==='bloqueada'&&n.p?.duplicidade?.corrigivel&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'corrigir')">Corrigir pedido</button>
+      <button v-if="n.p&&n.tipo==='pecas'&&n.estado==='conferir'&&!active(g)" class="ghost small" @click="confirm('Reinterpretar a NF-e como serviço? As edições desta nota serão substituídas.')&&preview(g,n,'servicos')">Tratar como serviço</button>
       <button v-if="!n.p&&n.estado==='erro'&&n.tipo&&!active(g)" class="ghost small" @click="preview(g,n,n.tipo)">Tentar leitura novamente</button>
      </article>
     </div>
@@ -270,7 +274,7 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
      <footer><button class="ghost" @click="settings=null">Cancelar</button><button @click="saveSettings">Salvar padrões</button></footer>
     </section>
    </div>
-   <div v-if="live" class="bench-overlay" @click.self="live=null"><section class="bench-dialog" role="dialog" aria-modal="true" aria-label="Execução do grupo"><header><h2>{{ live.nome||live.loteId }}</h2><button class="ghost" @click="live=null">×</button></header><div class="dialog-body"><TelaAoVivo :job="live"/><p v-for="r in live.resultados" :key="r.ref">{{ live.documentos?.find(d=>d.ref===r.ref)?.numero||r.ref }} · {{ r.status }} {{ r.error||'' }}</p><img v-if="live.fim&&live.ultimaTela" :src="'data:image/jpeg;base64,'+live.ultimaTela.img" style="max-width:100%"/></div><footer><button class="ghost" @click="live=null">Fechar</button></footer></section></div>
+   <div v-if="live" class="bench-overlay" @click.self="live=null"><section class="bench-dialog" role="dialog" aria-modal="true" aria-label="Execução do grupo"><header><h2>{{ live.nome||live.loteId }}</h2><button class="ghost" @click="live=null">×</button></header><div class="dialog-body"><TelaAoVivo :job="live"/><article v-for="r in live.resultados" :key="r.ref" class="note-card"><b>{{ live.documentos?.find(d=>d.ref===r.ref)?.numero||r.ref }} · {{ r.status }}</b><p v-if="r.error" class="msg">{{ r.error }}</p><TelasEsl v-if="r.qtdTelas" :job-id="live.id" :nref="r.ref" :qtd="r.qtdTelas" /></article><img v-if="live.fim&&live.ultimaTela" :src="'data:image/jpeg;base64,'+live.ultimaTela.img" style="max-width:100%"/></div><footer><button class="ghost" @click="live=null">Fechar</button></footer></section></div>
   </Teleport>
  </section>
 </template>
@@ -278,7 +282,7 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
 .workbench{display:grid;gap:12px}.bench-header,.group-head,.group-footer,.note-top,.bench-dialog>header,.bench-dialog>footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .bench-header h2,.group-head h3,.bench-dialog h2{margin:0}.bench-header p,.catalog-state{margin:3px 0}.bench-tools,.note-actions,.group-progress{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .bench-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.work-group{min-width:0;display:flex;flex-direction:column;gap:12px;background:#111722;border:1px solid #2a3546;border-radius:10px;padding:15px}
-.group-fields,.edit-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.group-fields label,.edit-grid label{min-width:0;display:grid;gap:5px}.edit-grid .inline{display:flex}.group-fields input,.group-fields select,.edit-grid input,.edit-grid select{width:100%}
+.group-fields{border:0;margin:0;padding:0;min-width:0}.group-fields,.edit-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.group-fields label,.edit-grid label{min-width:0;display:grid;gap:5px}.edit-grid .inline{display:flex}.group-fields input,.group-fields select,.edit-grid input,.edit-grid select{width:100%}
 .upload-mini{display:grid;place-items:center;gap:4px;border:1px dashed #536478;border-radius:7px;padding:16px;cursor:pointer;background:#151e2b}.upload-mini:hover{background:#202c3d}.locked{pointer-events:none;opacity:.65}
 .notes-list{display:grid;gap:7px;flex:1;align-content:start;min-height:64px}.empty-notes{text-align:center;padding:16px;margin:0}
 .note-card,.edit-item{border:1px solid #2c3747;border-radius:7px;padding:10px;background:#151e2b;display:grid;gap:7px;min-width:0}.note-top{justify-content:flex-start;flex-wrap:wrap}.note-top strong{margin-left:auto}.note-type{font-size:11px;background:#253a55;color:#b5d1ff;padding:3px 6px;border-radius:4px}.note-sub{font-size:12px;color:#a9b7c8;overflow-wrap:anywhere}

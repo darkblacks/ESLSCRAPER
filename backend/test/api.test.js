@@ -117,3 +117,5 @@ test('login: limite de tentativas por IP (429)', async () => {
   // o login do /admin (sem chave da API) divide o mesmo limite
   assert.equal((await post('/api/admin/login', {})).status, 429);
 });
+
+ test('catálogo exige sessão ESL',async()=>{const r=await get('/api/catalog',{'X-API-Key':KEY});assert.equal(r.status,401);});

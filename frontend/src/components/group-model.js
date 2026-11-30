@@ -64,6 +64,7 @@ export function issues(g,n,p) {
  }
  if(n.tipo==='pecas'){
    if(!(n.override.filial||n.p.filial||cfg.filial))f.push('Filial da NF');
+   if(!d.emitente?.cnpj)f.push('CNPJ do fornecedor');
    if(!cfg.almoxarifado?.id)f.push('Almoxarifado (configurações)');
    if(!n.itens.length)f.push('Itens da nota');
    for(const it of n.itens){
@@ -72,6 +73,7 @@ export function issues(g,n,p) {
      if(acao==='cadastrar'&&(!it.novo.code||!it.novo.name||!it.novo.unitId||!(it.setItem||g.setItem||cfg.setItem)?.id||!(it.group||cfg.grupo)?.id))f.push('Cadastro da peça '+it.nItem);
    }
  } else {
+   if(!d.prestador?.cnpj)f.push('CNPJ do prestador');
    if(!(n.servico.setItem||g.setItem||cfg.setItem)?.id)f.push('Classificação do serviço');
    if(!(n.servico.produto||cfg.produto)?.id)f.push('Serviço do catálogo');
    if(!(Number(n.servico.valor)>0))f.push('Valor do serviço');

@@ -142,12 +142,14 @@ async function catalogSearch(kind,term=''){
 }
 export const catalogLookup=catalogSearch;
 let warming=null;
+const catalogErrors=ref([]);
 export async function warmCatalogs(force=false){
  if(!sessionId.value)return;
  const id=scope();if(warming?.id===id)return warming.promise;
  const promise=(async()=>{
   await Promise.all(kinds.map(k=>stored(id,k,catalog(k,id))));
   const snap=await call('GET','/api/catalog'+q({refresh:force?'1':''}));if(scope()!==id)return;
+  catalogErrors.value=Object.keys(snap.errors||{});
   await Promise.all(Object.entries(snap.catalogs||{}).map(async ([kind,data])=>{
    if(!Array.isArray(data.rows))return;const c=catalog(kind,id);absorb(c,data.rows,data.updated||Date.now());await stored(id,kind,c,true);
   }));catalogRevision.value++;
@@ -156,7 +158,7 @@ export async function warmCatalogs(force=false){
 }
 export function catalogInfo(){
  catalogRevision.value;const counts=kinds.map(k=>catalog(k)),total=counts.reduce((s,c)=>s+c.rows.size,0),at=Math.max(0,...counts.map(c=>c.loaded));
- return total?total+' registros locais · '+new Date(at).toLocaleString('pt-BR')+' · cobertura parcial / busca remota complementar':'Catálogo local ainda não sincronizado';
+ return total?total+' registros locais · '+new Date(at).toLocaleString('pt-BR')+' · cobertura parcial / busca remota complementar'+(catalogErrors.value.length?' · falha de sincronização: '+catalogErrors.value.join(', '):''):'Catálogo local ainda não sincronizado';
 }
 export const api = {
   health: () => call('GET', '/api/health'),
