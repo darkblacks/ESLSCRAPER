@@ -14,3 +14,16 @@ test('XML repetido ou dados insuficientes bloqueiam o envio',()=>{const n=part()
 test('estoque é padrão e ignora placa, OS e hodômetro mesmo com preferências antigas',()=>{const g=createGroup(1),n=part(),p=cfg();p.pecas.destino='os';p.pecas.criarOs=true;g.km='inválido';assert.deepEqual(issues(g,n,p),[]);assert.deepEqual(build(g,n,p).payload.os,{modo:'nenhuma'});});
 test('grupo misto: serviço vai à OS existente e peça fica no estoque até autorização explícita',()=>{const g=createGroup(1),p=cfg(),n=part(),s=svc();g.os={id:200,placa:'ABC1D23'};assert.equal(build(g,s,p).payload.os.id,200);assert.equal(build(g,n,p).payload.os.modo,'nenhuma');g.aplicarOs=true;assert.equal(build(g,n,p).payload.os.id,200);n.override.destino='estoque';assert.equal(build(g,n,p).payload.os.modo,'nenhuma');});
 test('criação de OS só com autorização, sem herdar preferências antigas',()=>{const g=createGroup(1),n=part(),p=cfg();g.aplicarOs=true;g.veiculo={placa:'ABC1D23'};assert.ok(issues(g,n,p).includes('Selecionar OS existente ou autorizar criação'));g.criarOs=true;assert.equal(build(g,n,p).payload.os.criarSeNaoHouver,true);});
+
+test('complemento exige autorização específica, OS existente e peça cadastrada',()=>{
+ const g=createGroup(1),n=part(),p=cfg();
+ n.estado='bloqueada';n.p.duplicidade={bloqueado:true,motivos:['Já lançada'],completavel:{invoiceId:55}};
+ assert.throws(()=>build(g,n,p),/Já lançada/);
+ n.estado='conferir';n.override={completar:true,destino:'os',criarOs:false};
+ assert.throws(()=>build(g,n,p),/OS existente/);
+ g.os={id:3657,placa:'FPB7D72'};
+ assert.equal(build(g,n,p).payload.completarOsBaixa,true);
+ assert.equal(build(g,n,p).payload.os.id,3657);
+ n.override.destino='estoque';assert.throws(()=>build(g,n,p),/OS existente/);
+ n.override.destino='os';n.p.duplicidade.completavel.osId=123;assert.throws(()=>build(g,n,p),/mesma OS/);
+});
