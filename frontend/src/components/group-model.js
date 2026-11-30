@@ -37,6 +37,7 @@ export function hydrate(n,tipo,p) {
 }
 export const effectiveVehicle=(g,n)=>n.override.veiculo!==undefined?n.override.veiculo:g.veiculo||n.veiculo;
 export function effectiveOs(g,n) {
+ if(n.override.novaOs===true)return null;
  const v=effectiveVehicle(g,n);
  const os=n.override.os!==undefined?n.override.os:(g.os||n.osSugerida);
  return os&&(!v||plate(v.placa||v.text)===plate(os.placa))?os:null;
@@ -55,7 +56,7 @@ export function issues(g,n,p) {
  const f=[], d=n.doc, cfg=p[n.tipo], os=effectiveOs(g,n), v=effectiveVehicle(g,n), km=kmFor(g,n);
  if(n.override.completar){
    if(n.tipo!=='pecas'||!n.p.duplicidade?.completavel||n.override.refazer||n.override.corrigir)f.push('Complemento não autorizado');
-   if(dest(g,n,p)!=='os'||!os)f.push('Selecionar OS existente para o complemento');
+   if(dest(g,n,p)!=='os'||(!os&&!(n.override.novaOs&&canCreateOs(g,n))))f.push('Selecionar OS existente ou criar nova para o complemento');
    if(n.p.duplicidade?.completavel?.osId&&String(os?.id)!==String(n.p.duplicidade.completavel.osId))f.push('Retomar na mesma OS');
    if(n.itens?.some(it=>it.acao!=='existente'))f.push('Usar apenas peças já cadastradas da entrada');
  }
@@ -65,7 +66,7 @@ export function issues(g,n,p) {
    if(!os&&!v?.placa)f.push('Veículo ou OS');
    if(!os&&!canCreateOs(g,n))f.push('Selecionar OS existente ou autorizar criação');
    const options=(n.p.osSugeridas||[]).filter(o=>o.status==='pending'&&plate(o.placa)===plate(v?.placa));
-   if(!os&&(options.length>1||(g.veiculo&&plate(g.veiculo.placa)===plate(v?.placa)&&g.osOptions.length>1)))f.push('Escolher OS aberta');
+   if(!os&&!n.override.novaOs&&(options.length>1||(g.veiculo&&plate(g.veiculo.placa)===plate(v?.placa)&&g.osOptions.length>1)))f.push('Escolher OS aberta');
    if(!os&&canCreateOs(g,n)&&!cfg.responsavel)f.push('Responsável (configurações)');
    if(!os&&canCreateOs(g,n)&&!(n.tipo==='pecas'?cfg.filialOs:cfg.filial))f.push('Filial da OS (configurações)');
    if(!os&&km&&(!/^\d+$/.test(km)||!Number.isSafeInteger(Number(km))))f.push('Hodômetro inválido');
@@ -95,7 +96,7 @@ export function build(g,n,p,units=[]) {
  const fornecedor={id:n.fornecedor.id,nome:n.fornecedor.text};
  const filialOs=n.tipo==='pecas'?cfg.filialOs:cfg.filial;
  const os=dest(g,n,p)==='estoque'?{modo:'nenhuma'}:selected?{modo:'existente',id:selected.id}:{
-   modo:'auto',placa:plate(v.placa),criarSeNaoHouver:canCreateOs(g,n),
+   modo:'auto',placa:plate(v.placa),criarSeNaoHouver:canCreateOs(g,n),novaForcada:n.override.novaOs===true,
    nova:{odometer:km||null,corporationId:filialOs?.id,corporationText:filialOs?.text,maintenanceType:setting(g,n,p,'tipo'),date:n.tipo==='pecas'?n.p.date:d.date,time:n.tipo==='pecas'?n.p.time:d.time,workshopType:cfg.oficina||'outsourced',oficinaId:fornecedor.id,oficinaText:fornecedor.nome,receptionResponsible:cfg.responsavel,description:'Serviços - '+fornecedor.nome}
  };
  let payload;
