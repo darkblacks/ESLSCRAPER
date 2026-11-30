@@ -2,7 +2,7 @@
 import BuscaXmlChave from './BuscaXmlChave.vue';
 // Aba "XML de Peças" em lote: várias NF-e → cadastro das peças novas → entrada no estoque → aplicação na OS → baixa.
 import { reactive, computed, watch, ref } from 'vue';
-import { api } from '../api.js';
+import { api, catalogLocal, warmCatalogs } from '../api.js';
 import SearchPick from './SearchPick.vue';
 import HodometroOs from './HodometroOs.vue';
 import TelasEsl from './TelasEsl.vue';
@@ -42,6 +42,10 @@ api.units().then((u) => (unidades.value = u)).catch(() => {});
 
 const searchPeople = async (t) => (await api.people(t)).map((p) => ({ id: p.id, text: p.nome, sub: p.documento }));
 const searchParts = async (t) => (await api.products(t, 'part')).map((p) => ({ id: p.id, text: p.text, sub: `${p.grupo || ''} · ${p.unidade || ''}` }));
+warmCatalogs();
+const localSetItems = t => catalogLocal('set-items',t).map(i=>({id:i.id,text:i.nome}));
+const localGroups = t => catalogLocal('groups',t).map(i=>({id:i.id,text:i.nome}));
+const localWarehouses = t => catalogLocal('warehouses',t).map(i=>({id:i.id,text:i.nome,sub:i.tipo}));
 const searchSetItems = async (t) => (await api.setItems(t)).map((i) => ({ id: i.id, text: i.nome }));
 const searchGroups = async (t) => (await api.groups(t)).map((g) => ({ id: g.id, text: g.nome }));
 const searchWarehouses = async (t) => (await api.warehouses(t)).map((w) => ({ id: w.id, text: w.nome, sub: w.tipo }));
@@ -268,10 +272,10 @@ const SIT = { certo: 'ok', duvida: 'warn', nenhum: 'err' };
         <label>Filial (se o XML não indicar)
           <select v-model="pad.filial"><option value="">—</option><option v-for="f in filiais" :key="f.id" :value="f.nome">{{ f.nome }}</option></select>
         </label>
-        <label>Almoxarifado *<SearchPick v-model="pad.almoxarifado" :search="searchWarehouses" placeholder="ex.: PEÇAS SBC" /></label>
+        <label>Almoxarifado *<SearchPick v-model="pad.almoxarifado" :search="searchWarehouses" :local-search="localWarehouses" placeholder="ex.: PEÇAS SBC" /></label>
         <label>Solicitante da baixa<SearchPick v-model="pad.solicitante" :search="searchEmployees" placeholder="funcionário" /></label>
-        <label>Peças novas: conjunto e item<SearchPick  :model-value="pad.setItem || comumSet" @update:model-value="pad.setItem = $event" :options="opcoesSet" :search="searchSetItems" placeholder="ex.: Diversos - Peças" /></label>
-        <label>Peças novas: grupo<SearchPick  :model-value="pad.grupo || comumGrupo" @update:model-value="pad.grupo = $event" :options="opcoesGrupo" :search="searchGroups" placeholder="ex.: MECANICA" /></label>
+        <label>Peças novas: conjunto e item<SearchPick  :model-value="pad.setItem || comumSet" @update:model-value="pad.setItem = $event" :options="opcoesSet" :search="searchSetItems" :local-search="localSetItems" placeholder="ex.: Diversos - Peças" /></label>
+        <label>Peças novas: grupo<SearchPick  :model-value="pad.grupo || comumGrupo" @update:model-value="pad.grupo = $event" :options="opcoesGrupo" :search="searchGroups" :local-search="localGroups" placeholder="ex.: MECANICA" /></label>
         <label>Peça com correspondência duvidosa
           <select v-model="pad.duvida"><option value="conferir">deixar para eu conferir</option><option value="cadastrar">cadastrar como nova</option></select>
         </label>
@@ -407,8 +411,8 @@ const SIT = { certo: 'ok', duvida: 'warn', nenhum: 'err' };
                           <label>Nome<input v-model="it.novo.name" /></label>
                           <label>Unidade<select v-model="it.novo.unitId"><option :value="null">—</option><option v-for="u in unidades" :key="u.id" :value="u.id">{{ u.nome }}</option></select></label>
                           <small v-if="it.classificacao?.set?.selected || it.classificacao?.group?.selected" class="muted">Sugestão pelo XML — confira antes de lançar.</small>
-                           <label>Conjunto<SearchPick v-model="it.novo.setItem" :options="it.classificacao?.set?.options || []" :search="searchSetItems" :placeholder="pad.setItem?.text || 'padrão'" /></label>
-                          <label>Grupo<SearchPick v-model="it.novo.group" :options="it.classificacao?.group?.options || []" :search="searchGroups" :placeholder="pad.grupo?.text || 'padrão'" /></label>
+                           <label>Conjunto<SearchPick v-model="it.novo.setItem" :options="it.classificacao?.set?.options || []" :search="searchSetItems" :local-search="localSetItems" :placeholder="pad.setItem?.text || 'padrão'" /></label>
+                          <label>Grupo<SearchPick v-model="it.novo.group" :options="it.classificacao?.group?.options || []" :search="searchGroups" :local-search="localGroups" :placeholder="pad.grupo?.text || 'padrão'" /></label>
                         </div>
                       </td>
                     </tr>

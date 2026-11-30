@@ -292,7 +292,7 @@ app.post('/api/xml/pecas/lancar', requireSession, wrap(async (req, res) => {
 // Lote: { tipo: 'servicos'|'pecas', notas: [ { ref, payload } ] } → { id } ; progresso em GET /api/xml/lote/:id
 app.post('/api/xml/lote', requireSession, wrap(async (req, res) => {
   const { tipo, notas = [], nome = '' } = req.body || {};
-  if (!['servicos', 'pecas', 'misto'].includes(tipo) || !Array.isArray(notas) || !notas.length || notas.some(n => !n?.payload || !n.ref || (tipo === 'misto' && !['servicos','pecas'].includes(n.tipo)))) return res.status(400).json({ error: 'Informe tipo e notas.' });
+  if (!['servicos', 'pecas', 'misto'].includes(tipo) || !Array.isArray(notas) || !notas.length || notas.some(n => !n?.payload || !n.ref || (tipo === 'misto' && !['servicos','pecas'].includes(n.tipo)) || (tipo !== 'misto' && n.tipo && n.tipo !== tipo)) || new Set(notas.map(n=>n.ref)).size !== notas.length) return res.status(400).json({ error: 'Informe tipo e notas.' });
   if (!commitOn()) return res.status(403).json({ error: 'Gravação desativada (ligue "gravação" no /admin ou ALLOW_COMMIT=true no .env).' });
   res.json(startBatch(req.esl, tipo, notas, { commit: commitOn(), nome: String(nome).slice(0,100) }));
 }));

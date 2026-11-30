@@ -44,7 +44,7 @@ export function startBatch(parent, tipo, notas, { commit, nome = '' }) {
   const loteId = L.novoLoteId(); // ID legível do envio (LOTE-AAAAMMDD-XXXX), gravado em cada nota do histórico
   const job = {
     id, loteId, tipo, nome, estado: 'na fila', worker: null, total: notas.length, feitos: 0, atual: null, inicio: new Date().toISOString(), fim: null, cancelado: false,
-    resultados: notas.map((n) => ({ ref: n.ref, status: 'na fila' })),
+    resultados: notas.map((n) => ({ ref: n.ref, status: 'na fila' })), documentos: notas.map(n=>({ref:n.ref,tipo:n.tipo||tipo,numero:n.payload.nf?.numero||n.payload.doc?.numero,fornecedor:n.payload.fornecedor?.nome})),
   };
   jobs.set(id, job);
   owners.set(id, parent.id);
@@ -127,7 +127,6 @@ export function startBatch(parent, tipo, notas, { commit, nome = '' }) {
         return lancarNota(i, n, passada, tentativa + 1);
       }
     };
-    try {
       for (const [i, n] of notas.entries()) {
         await lancarNota(i, n, 1);
         job.feitos++;
@@ -143,7 +142,6 @@ export function startBatch(parent, tipo, notas, { commit, nome = '' }) {
     } finally {
       await page.close().catch(() => {});
     }
-    } finally { /* a página é fechada pelo bloco interno */ }
     }, () => job.cancelado);
   })().catch(e => {
     job.erro = e.message;
@@ -153,7 +151,7 @@ export function startBatch(parent, tipo, notas, { commit, nome = '' }) {
     parent.lotesAtivos--;
     parent.emLote = parent.lotesAtivos > 0;
     job.atual = null;
-    job.estado = job.cancelado ? 'cancelado' : job.erro ? 'erro' : 'finalizado';
+    job.estado = job.cancelado ? 'cancelado' : job.erro || job.resultados.some(r=>r.status!=='lançado') ? 'com pendências' : 'finalizado';
     job.fim = new Date().toISOString();
   });
   return job;

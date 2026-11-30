@@ -46,6 +46,7 @@ async function atualizarGrupos() {
   try {
     jobs.value=await api.lotes();
     for(const g of grupos.value) if(g.job) g.job=jobs.value.find(j=>j.id===g.job.id)||g.job;
+    if(detalhes.value && !detalhes.value.fim) await abrirJob(detalhes.value);
   } catch {} finally { consultando=false; }
 }
 onMounted(()=>{ atualizarGrupos(); timer=setInterval(atualizarGrupos,2500); });
@@ -53,7 +54,6 @@ onBeforeUnmount(()=>clearInterval(timer));
 const detalhes = ref(null);
 async function abrirJob(j) { try { detalhes.value=await api.loteStatus(j.id); } catch(e) { aviso.value=e.message; } }
 async function cancelarJob(j) { if(confirm('Parar este grupo após a nota atual?')) { await api.loteCancel(j.id); await atualizarGrupos(); } }
-const valorNota = n => Number(n.payload.nf?.total ?? n.payload.doc?.valorServicos ?? 0);
 const numeroNota = n => n.payload.nf?.numero || n.payload.doc?.numero || n.ref;
 const historico = ref(null);
 const ST = { concluido: ['ok', 'concluído'], em_andamento: ['warn', 'em andamento'], erro: ['err', 'incompleto'] };
@@ -264,7 +264,7 @@ async function imprimirTudo() {
               <p>{{ jobs.find(j=>j.worker===slot && !j.fim && j.estado==='executando').nome || 'Lote' }}</p>
               <span class="badge ready">Executando</span>
             </template>
-            <span v-else class="muted">Disponível nesta sessão</span>
+            <span v-else class="muted">Sem grupo desta sessão</span>
           </article>
         </div>
         <div v-for="j in jobs" :key="j.id" class="grupo-job">
@@ -274,7 +274,7 @@ async function imprimirTudo() {
         </div>
         <div v-if="detalhes" class="card">
           <div class="row"><b>{{ detalhes.nome || detalhes.loteId }}</b><span class="spacer"/><button class="ghost" @click="abrirJob(detalhes)">Atualizar</button><button class="ghost" @click="detalhes=null">Fechar</button></div>
-          <p v-for="r in detalhes.resultados" :key="r.ref">{{ r.ref }} · {{ r.status }} {{ r.error || '' }}</p>
+          <p v-for="r in detalhes.resultados" :key="r.ref">{{ detalhes.documentos?.find(d=>d.ref===r.ref)?.numero || r.ref }} · {{ r.status }} {{ r.error || '' }}</p>
           <img v-if="detalhes.ultimaTela" style="max-width:100%" :src="'data:image/jpeg;base64,'+detalhes.ultimaTela.img"/>
         </div>
       </section>

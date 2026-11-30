@@ -1,7 +1,7 @@
 <script setup>
 // Aba "XML de Serviços" em lote: solte várias notas de serviço; padrões preenchidos uma vez; cada nota cai na OS aberta da placa.
 import { reactive, computed, watch, ref } from 'vue';
-import { api } from '../api.js';
+import { api, catalogLocal, warmCatalogs } from '../api.js';
 import SearchPick from './SearchPick.vue';
 import HodometroOs from './HodometroOs.vue';
 import TelasEsl from './TelasEsl.vue';
@@ -19,6 +19,10 @@ watch(pad, (v) => save('lote_srv_padroes', v), { deep: true });
 const filiais = ref([]);
 api.filiais().then((f) => (filiais.value = f)).catch(() => {});
 
+warmCatalogs();
+const localSetItems = t => catalogLocal('set-items',t).map(i=>({id:i.id,text:i.nome}));
+const localGroups = t => catalogLocal('groups',t).map(i=>({id:i.id,text:i.nome}));
+const localWarehouses = t => catalogLocal('warehouses',t).map(i=>({id:i.id,text:i.nome,sub:i.tipo}));
 const searchSetItems = async (t) => (await api.setItems(t)).map((i) => ({ id: i.id, text: i.nome }));
 const searchServices = async (t) => (await api.products(t, 'service')).map((p) => ({ id: p.id, text: p.text, sub: p.grupo }));
 const searchPeople = async (t) => (await api.people(t)).map((p) => ({ id: p.id, text: p.nome, sub: p.documento }));
@@ -148,7 +152,7 @@ const estado = (l) => (l.estado === 'conferir' && !pendencias(l).length ? ['read
     <section class="card">
       <h3>Padrões do lote <small class="muted">— preencha uma vez; valem para todas as notas (cada prestador também “aprende” o que foi usado da última vez)</small></h3>
       <div class="grid">
-        <label>Item do conjunto padrão<SearchPick  :model-value="pad.setItem || comumSet" @update:model-value="pad.setItem = $event" :options="opcoesSet" :search="searchSetItems" placeholder="ex.: Freio - Lona" /></label>
+        <label>Item do conjunto padrão<SearchPick  :model-value="pad.setItem || comumSet" @update:model-value="pad.setItem = $event" :options="opcoesSet" :search="searchSetItems" :local-search="localSetItems" placeholder="ex.: Freio - Lona" /></label>
         <label>Serviço do catálogo padrão<SearchPick  :model-value="pad.produto || comumProduto" @update:model-value="pad.produto = $event" :options="opcoesProduto" :search="searchServices" placeholder="ex.: MÃO DE OBRA" /></label>
         <label>Status<select v-model="pad.status"><option v-for="[v, t] in STATUS" :key="v" :value="v">{{ t }}</option></select></label>
         <label class="wide">Comentário (opcional, em todas)<input v-model="pad.comentario" /></label>
@@ -209,7 +213,7 @@ const estado = (l) => (l.estado === 'conferir' && !pendencias(l).length ? ['read
               <td colspan="7">
                 <div class="grid">
                   <label>Prestador no ESL<SearchPick v-model="l.fornecedorSel" :search="searchPeople" /></label>
-                  <label>Item do conjunto (só esta)<SearchPick v-model="l.setItem" :options="l.p.classificacao?.set?.options || []" :search="searchSetItems" placeholder="usar padrão" /></label>
+                  <label>Item do conjunto (só esta)<SearchPick v-model="l.setItem" :options="l.p.classificacao?.set?.options || []" :search="searchSetItems" :local-search="localSetItems" placeholder="usar padrão" /></label>
                   <label>Serviço (só esta)<SearchPick v-model="l.produto" :options="(l.p.servicosSugeridos || []).map((x) => ({ id: x.id, text: x.text }))" :search="searchServices" placeholder="usar padrão" /></label>
                   <label>Valor<input v-model="l.valor" /></label>
                   <label>Nº<input v-model="l.p.doc.numero" /></label>
