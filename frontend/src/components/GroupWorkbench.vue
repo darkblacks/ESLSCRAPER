@@ -165,7 +165,7 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
       <div v-if="n.doc" class="note-sub">{{ n.fornecedor?.text||n.doc.emitente?.nome||n.doc.prestador?.nome }} · {{ n.itens?.length||n.doc.itens?.length||1 }} item(ns) · {{ n.p?.date||n.doc.date }}</div>
       <div v-if="n.estado==='tipo'" class="note-actions"><span>NF-e com ISSQN: classificar como</span><button @click="preview(g,n,'pecas')">Peças</button><button @click="preview(g,n,'servicos')">Serviço</button></div>
       <div v-else class="note-actions">
-       <span class="badge" :class="ready(g,n)||n.estado==='lançada'?'ok':n.estado==='erro'||n.estado==='bloqueada'?'err':'warn'">{{ n.estado==='lançada'?'Lançada':ready(g,n)?'Pronta':n.estado==='conferir'?'Conferir':n.estado }}</span>
+       <span class="badge" :class="ready(g,n)||n.estado==='lançada'?'ok':n.estado==='erro'||(n.estado==='bloqueada'&&(!n.p?.duplicidade?.completavel||n.duplicadoLocal))?'err':'warn'">{{ n.estado==='lançada'?'Lançada':ready(g,n)?'Pronta':n.estado==='bloqueada'&&n.p?.duplicidade?.completavel&&!n.duplicadoLocal?'Entrada concluída':n.estado==='conferir'?'Conferir':n.estado }}</span>
        <span v-if="n.doc" class="muted small">{{ dest(g,n,prefs)==='estoque'?'Estoque':effectiveOs(g,n)?.text||effectiveVehicle(g,n)?.placa||'Sem veículo' }}</span>
        <span class="spacer"/>
        <button v-if="n.p&&!active(g)&&n.estado!=='lançada'" class="ghost small" @click="openEditor(g,n)">Editar</button>
@@ -174,7 +174,7 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
        <button v-if="!active(g)" class="ghost small" @click="remove(g,n)" aria-label="Remover nota">×</button>
       </div>
       <small v-if="n.erro" class="msg block">{{ n.erro }}</small>
-      <small v-if="n.p&&(editable(n)||n.estado==='bloqueada')&&issues(g,n,prefs).length" class="warnc block">{{ issues(g,n,prefs).join(' · ') }}</small>
+      <small v-if="n.p&&(editable(n)||(n.estado==='bloqueada'&&(!n.p?.duplicidade?.completavel||n.duplicadoLocal)))&&issues(g,n,prefs).length" class="warnc block">{{ issues(g,n,prefs).join(' · ') }}</small>
       <button v-if="n.estado==='bloqueada'&&n.p?.duplicidade?.completavel&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'completar')">Completar OS e baixa (sem nova entrada)</button>
        <button v-if="n.estado==='bloqueada'&&n.p?.duplicidade?.completavel&&!n.p.duplicidade.completavel.osId&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'completar',true)">Criar nova OS + baixa (sem nova entrada)</button>
        <small v-if="n.override?.completar" class="block muted">Entrada existente: {{ n.override.novaOs?'nova OS e baixa':'somente OS e baixa' }}.</small>
