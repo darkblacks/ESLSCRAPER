@@ -8,7 +8,7 @@ import TelasEsl from './TelasEsl.vue';
 import TelaAoVivo from './TelaAoVivo.vue';
 import { useLote, fmt, ls, save, placaFmt, sugestaoComum, opcoesUnicas, inicialKm, trocarPlacaKm, consultarKm, pendenciaKm } from './useLote.js';
 
-const props = defineProps({ commitEnabled: Boolean });
+const props = defineProps({ commitEnabled: Boolean, prepararGrupo: Function });
 const STATUS = [['fixed', 'C - Consertou/Completou'], ['cleaned', 'L - Lavou/Limpou'], ['regulated', 'R - Regulou/Reparou'], ['changed', 'T - Trocou'], ['verified', 'V - Verificou']];
 const TIPOS = [['corrective', 'Corretiva'], ['preventive', 'Preventiva'], ['preparation', 'Preparação'], ['damage', 'Avaria'], ['reform', 'Reforma'], ['help', 'Socorro']];
 
@@ -133,6 +133,7 @@ function payload(l) {
 }
 
 function lancarTudo() {
+  if (props.prepararGrupo) { props.prepararGrupo(prontas.value.map(l=>({ref:l.ref,payload:payload(l)}))); return; }
   const n = prontas.value.length;
   if (!confirm(`Lançar ${n} nota(s) de serviço (${fmt(total.value)}) no ESL?\nNotas da mesma placa vão para a mesma OS aberta${pad.criarOs ? '; sem OS aberta, cria uma nova' : ''}.`)) return;
   lancar(prontas.value, payload);
@@ -174,6 +175,7 @@ const estado = (l) => (l.estado === 'conferir' && !pendencias(l).length ? ['read
         <thead><tr><th>Nota</th><th>Prestador</th><th>Valor</th><th>Placa / OS</th><th>Lançar como</th><th>Situação</th><th></th></tr></thead>
         <tbody>
           <template v-for="l in linhas" :key="l.ref">
+            <tr class="nf-heading"><td colspan="7"><b>NF {{ l.p?.doc?.numero || l.arquivo }} · {{ l.fornecedorSel?.text || l.p?.doc?.prestador?.nome || '' }} · {{ l.p ? fmt(l.valor) : '' }}</b><small class="muted block">{{ l.p?.date || l.p?.doc?.date || '' }} · {{ l.placa || 'Sem placa' }} · {{ l.osSel?.text || '' }}</small></td></tr>
             <tr>
               <td><b>{{ l.p?.doc?.numero || l.arquivo }}</b><small class="muted block">{{ l.p?.doc?.date }}</small></td>
               <td>{{ l.fornecedorSel?.text || l.p?.doc?.prestador?.nome }}<small v-if="l.p && !l.p.fornecedor" class="msg block">não cadastrado</small></td>
@@ -237,7 +239,9 @@ const estado = (l) => (l.estado === 'conferir' && !pendencias(l).length ? ['read
       <span class="spacer" />
       <button class="ghost" @click="limpar">Limpar lista</button>
       <button class="big" :disabled="!prontas.length || (job && !job.fim) || !props.commitEnabled" @click="lancarTudo"
-        :title="props.commitEnabled ? '' : 'Ative ALLOW_COMMIT=true no backend'">LANÇAR {{ prontas.length }} SERVIÇO(S)</button>
+        :title="props.commitEnabled ? '' : 'Ative ALLOW_COMMIT=true no backend'"><template v-if="props.prepararGrupo">Adicionar {{ prontas.length }} ao grupo</template><template v-else>LANÇAR {{ prontas.length }} SERVIÇO(S)</template></button>
     </div>
   </div>
 </template>
+
+<style scoped>.nf-heading td{background:#8190a31c;border-top:2px solid #8190a344;padding:14px 10px;font-size:1rem}</style>

@@ -9,7 +9,7 @@ import TelasEsl from './TelasEsl.vue';
 import TelaAoVivo from './TelaAoVivo.vue';
 import { useLote, fmt, ls, save, placaFmt, sugestaoComum, opcoesUnicas, inicialKm, trocarPlacaKm, consultarKm, pendenciaKm } from './useLote.js';
 
-const props = defineProps({ commitEnabled: Boolean });
+const props = defineProps({ commitEnabled: Boolean, prepararGrupo: Function });
 const TIPOS = [['corrective', 'Corretiva'], ['preventive', 'Preventiva'], ['preparation', 'Preparação'], ['damage', 'Avaria'], ['reform', 'Reforma'], ['help', 'Socorro']];
 
 const pad = reactive(ls('lote_pec_padroes', {
@@ -185,6 +185,7 @@ function payload(l) {
 }
 
 function lancarTudo() {
+  if (props.prepararGrupo) { props.prepararGrupo(prontas.value.map(l=>({ref:l.ref,payload:payload(l)}))); return; }
   const n = prontas.value.length;
   const cad = prontas.value.reduce((a, l) => a + novas(l), 0);
   const soEstoque = prontas.value.filter((l) => destino(l) === 'estoque').length;
@@ -300,6 +301,7 @@ const SIT = { certo: 'ok', duvida: 'warn', nenhum: 'err' };
         <thead><tr><th>NF</th><th>Fornecedor</th><th>Itens</th><th>Total</th><th>Destino / placa</th><th>Situação</th><th></th></tr></thead>
         <tbody>
           <template v-for="l in linhas" :key="l.ref">
+            <tr class="nf-heading"><td colspan="7"><b>NF {{ l.p?.nf?.numero || l.arquivo }} · {{ l.fornecedorSel?.text || l.p?.nf?.emitente?.nome || '' }} · {{ l.itens ? fmt(totalLinha(l)) : '' }}</b><small class="muted block">{{ l.p?.date || l.p?.doc?.date || '' }} · {{ l.placa || 'Sem placa' }} · {{ l.osSel?.text || '' }}</small></td></tr>
             <tr>
               <td><b>{{ l.p?.nf?.numero || l.arquivo }}</b><small class="muted block">{{ l.p?.date }}</small></td>
               <td>{{ l.fornecedorSel?.text || l.p?.nf?.emitente?.nome }}<small v-if="l.p && !l.p.fornecedor" class="msg block">não cadastrado</small>
@@ -444,7 +446,9 @@ const SIT = { certo: 'ok', duvida: 'warn', nenhum: 'err' };
       <span class="spacer" />
       <button class="ghost" @click="limpar">Limpar lista</button>
       <button class="big" :disabled="!prontas.length || (job && !job.fim) || !props.commitEnabled" @click="lancarTudo"
-        :title="props.commitEnabled ? '' : 'Ative ALLOW_COMMIT=true no backend'">LANÇAR {{ prontas.length }} NF(S) DE PEÇAS</button>
+        :title="props.commitEnabled ? '' : 'Ative ALLOW_COMMIT=true no backend'"><template v-if="props.prepararGrupo">Adicionar {{ prontas.length }} ao grupo</template><template v-else>LANÇAR {{ prontas.length }} NF(S) DE PEÇAS</template></button>
     </div>
   </div>
 </template>
+
+<style scoped>.nf-heading td{background:#8190a31c;border-top:2px solid #8190a344;padding:14px 10px;font-size:1rem}</style>
