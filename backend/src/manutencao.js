@@ -18,6 +18,7 @@ import path from 'node:path';
 import { apiGet, withPage, goto } from './esl.js';
 import { parseNfe, splitEmissao } from './nfe.js';
 import { clickAndConfirm } from './ui.js';
+import { searchVehicles } from './lookups.js';
 
 const DATA_DIR = path.resolve('data');
 const MAP_FILE = path.join(DATA_DIR, 'mapeamento-pecas.json'); // `${cnpj}|${cProd}` -> { id, text }
@@ -47,10 +48,8 @@ export async function findSupplier(s, cnpj) {
   return hit ? { id: hit.id, nome: hit.name, documento: hit.formatted_document } : null;
 }
 
-export async function searchVehicles(s, term) {
-  const list = await apiGet(s, `/vehicles?term=${enc(term)}&search%5Bonly_actives%5D=true&search%5Bfleet_managed%5D=true`);
-  return list.slice(0, 20).map((v) => ({ id: v.id, placa: v.license_plate, modelo: v.model, hodometro: v.odometer, frota: v.fleet_number }));
-}
+export { searchVehicles };
+
 
 export async function searchProducts(s, term) {
   if (!term || String(term).trim().length < 2) return [];
