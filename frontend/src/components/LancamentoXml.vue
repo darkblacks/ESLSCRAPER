@@ -1,6 +1,6 @@
 <script setup>
 // Lançamento automatizado de XML — duas abas independentes (o tipo é escolhido ANTES do upload).
-import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
+import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import { api } from '../api.js';
 import LoteServicos from './LoteServicos.vue';
 import LotePecas from './LotePecas.vue';
@@ -17,9 +17,18 @@ function novoGrupo() {
   grupos.value.push({ id, nome: 'Grupo '+id, aba: 'servicos', notas: [] });
   grupoAtivo.value = id;
 }
-function preparar(g, tipo, notas) {
-  const prefix = tipo + ':';
-  g.notas = [...g.notas.filter(n => n.tipo !== tipo), ...notas.map(n => ({...n, tipo, ref: prefix+n.ref}))];
+const resumoGrupo = ref(null);
+async function preparar(g, tipo, notas) {
+  if (!notas.length) throw new Error('Nenhum documento pronto para adicionar.');
+  const incoming = JSON.parse(JSON.stringify(notas)).map(n => ({...n, tipo, ref: tipo+':'+n.ref}));
+  const updates = new Map(incoming.map(n=>[n.ref,n]));
+  g.notas = g.notas.map(n=>{ const replacement=updates.get(n.ref); updates.delete(n.ref); return replacement || n; });
+  g.notas.push(...updates.values());
+  g.aviso = incoming.length+' documento(s) confirmado(s) no grupo. Total: '+g.notas.length+'.';
+  g.erro='';
+  await nextTick();
+  resumoGrupo.value?.scrollIntoView({behavior:'smooth',block:'start'});
+  return g.notas.length;
 }
 function mover(g,i,d) {
   const j=i+d;
@@ -32,9 +41,9 @@ async function enviar(g) {
   g.enviando=true; g.erro='';
   try {
     g.job=await api.loteStart('misto',g.notas,g.nome);
+    g.enviadas=g.notas.map(n=>n.ref);
     g.notas=[];
-    // impede reenvio acidental dos mesmos rascunhos; resultados ficam na central.
-    g.versao=(g.versao||0)+1;
+    g.aviso='Grupo enviado para a fila.';
   } catch(e) { g.erro=e.message; } finally { g.enviando=false; }
 }
 const jobs = ref([]);
@@ -278,27 +287,28 @@ async function imprimirTudo() {
           <img v-if="detalhes.ultimaTela" style="max-width:100%" :src="'data:image/jpeg;base64,'+detalhes.ultimaTela.img"/>
         </div>
       </section>
-      <section class="card">
+      <section ref="resumoGrupo" class="card grupo-resumo">
         <div class="row"><h3>Preparar grupos</h3><span class="spacer"/><button @click="novoGrupo">+ Novo grupo</button></div>
         <div class="row grupo-tabs"><button v-for="g in grupos" :key="g.id" :class="{ghost: grupoAtivo!==g.id}" @click="grupoAtivo=g.id">{{ g.nome }}</button></div>
         <template v-if="grupo">
           <label>Nome do grupo<input v-model="grupo.nome" maxlength="100"/></label>
           <h4>Sequência de lançamento · {{ grupo.notas.length }} documento(s)</h4>
-          <p class="muted small">Prepare as notas de serviços e peças nos formulários abaixo. Ajuste a ordem antes de enviar.</p>
+          <p class="muted small">Importe e confira as notas abaixo. Depois, adicione-as ao grupo e lance a sequência.</p>
           <div v-for="(n,i) in grupo.notas" :key="n.ref" class="nota-resumo">
             <div class="row"><b>{{ i+1 }}. {{ n.tipo==='pecas'?'NF-e':'NFS-e' }} {{ numeroNota(n) }}</b><span class="spacer"/><button class="ghost" :disabled="i===0" @click="mover(grupo,i,-1)">↑</button><button class="ghost" :disabled="i===grupo.notas.length-1" @click="mover(grupo,i,1)">↓</button><button class="ghost" @click="grupo.notas.splice(i,1)">Remover</button></div>
             <div>{{ n.payload.fornecedor?.nome }} · {{ n.payload.os?.placa || (n.payload.os?.id ? 'OS ID '+n.payload.os.id : 'Estoque') }}</div>
           </div>
           <button :disabled="!commitEnabled || !grupo.notas.length || grupo.enviando || (grupo.job && !grupo.job.fim)" @click="enviar(grupo)">Lançar grupo</button>
-          <p v-if="grupo.erro" class="msg">{{ grupo.erro }}</p>
+          <p v-if="grupo.aviso" role="status" class="okc">{{ grupo.aviso }}</p>
+          <p v-if="grupo.erro" role="alert" class="msg">{{ grupo.erro }}</p>
         </template>
       </section>
       <div v-for="g in grupos" :key="g.id" v-show="grupoAtivo===g.id">
         <nav class="xmltabs"><button :class="{active:g.aba==='servicos'}" @click="g.aba='servicos'">Serviços</button><button :class="{active:g.aba==='pecas'}" @click="g.aba='pecas'">Peças</button></nav>
-        <template v-if="!g.job || g.job.fim">
-          <LoteServicos v-show="g.aba==='servicos'" :key="'s'+(g.versao||0)" :commit-enabled="commitEnabled" :preparar-grupo="notas=>preparar(g,'servicos',notas)" />
-          <LotePecas v-show="g.aba==='pecas'" :key="'p'+(g.versao||0)" :commit-enabled="commitEnabled" :preparar-grupo="notas=>preparar(g,'pecas',notas)" />
-        </template>
+        <div v-show="!g.job || g.job.fim">
+          <LoteServicos v-show="g.aba==='servicos'" :refs-enviadas="(g.enviadas||[]).filter(r=>r.startsWith('servicos:')).map(r=>r.slice(9))" :commit-enabled="commitEnabled" :preparar-grupo="notas=>preparar(g,'servicos',notas)" />
+          <LotePecas v-show="g.aba==='pecas'" :refs-enviadas="(g.enviadas||[]).filter(r=>r.startsWith('pecas:')).map(r=>r.slice(6))" :commit-enabled="commitEnabled" :preparar-grupo="notas=>preparar(g,'pecas',notas)" />
+        </div>
       </div>
     </section>
     <KeepAlive>
@@ -311,5 +321,5 @@ async function imprimirTudo() {
 <style scoped>
 .workers-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;margin:16px 0}
 .worker-card,.nota-resumo,.grupo-job{border:1px solid #8190a344;border-radius:12px;padding:14px;margin:8px 0}
-.worker-card{display:grid;gap:8px}.grupo-tabs{flex-wrap:wrap;margin:12px 0}.grupo-job progress{width:100%}.central-grupos{display:grid;gap:14px}
+.worker-card{display:grid;gap:8px}.grupo-tabs{flex-wrap:wrap;margin:12px 0}.grupo-job progress{width:100%}.central-grupos{display:grid;gap:14px}.grupo-resumo{scroll-margin-top:90px}
 </style>

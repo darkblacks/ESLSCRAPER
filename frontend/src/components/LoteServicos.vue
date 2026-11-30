@@ -8,7 +8,11 @@ import TelasEsl from './TelasEsl.vue';
 import TelaAoVivo from './TelaAoVivo.vue';
 import { useLote, fmt, ls, save, placaFmt, sugestaoComum, opcoesUnicas, inicialKm, trocarPlacaKm, consultarKm, pendenciaKm } from './useLote.js';
 
-const props = defineProps({ commitEnabled: Boolean, prepararGrupo: Function });
+const props = defineProps({ commitEnabled: Boolean, prepararGrupo: Function, refsEnviadas: {type:Array,default:()=>[]} });
+const avisoGrupo=ref('');
+const erroGrupo=ref('');
+const adicionando=ref(false);
+const configAberta=ref(false);
 const STATUS = [['fixed', 'C - Consertou/Completou'], ['cleaned', 'L - Lavou/Limpou'], ['regulated', 'R - Regulou/Reparou'], ['changed', 'T - Trocou'], ['verified', 'V - Verificou']];
 const TIPOS = [['corrective', 'Corretiva'], ['preventive', 'Preventiva'], ['preparation', 'Preparação'], ['damage', 'Avaria'], ['reform', 'Reforma'], ['help', 'Socorro']];
 
@@ -24,6 +28,7 @@ const localSetItems = t => catalogLocal('set-items',t).map(i=>({id:i.id,text:i.n
 const localGroups = t => catalogLocal('groups',t).map(i=>({id:i.id,text:i.nome}));
 const localWarehouses = t => catalogLocal('warehouses',t).map(i=>({id:i.id,text:i.nome,sub:i.tipo}));
 const searchSetItems = async (t) => (await api.setItems(t)).map((i) => ({ id: i.id, text: i.nome }));
+const localProducts=t=>catalogLocal('products:service',t).map(p=>({id:p.id,text:p.text,sub:p.grupo}));
 const searchServices = async (t) => (await api.products(t, 'service')).map((p) => ({ id: p.id, text: p.text, sub: p.grupo }));
 const searchPeople = async (t) => (await api.people(t)).map((p) => ({ id: p.id, text: p.nome, sub: p.documento }));
 
@@ -109,6 +114,7 @@ function pendencias(l) {
   return f;
 }
 // nota com erro também pode ser lançada de novo (retoma de onde parou)
+watch(()=>props.refsEnviadas, refs=>{ if(refs.length) linhas.value=linhas.value.filter(l=>!refs.includes(l.ref)); }, {deep:true});
 const prontas = computed(() => linhas.value.filter((l) => l.p && ['conferir', 'erro'].includes(l.estado) && !pendencias(l).length));
 const total = computed(() => prontas.value.reduce((a, l) => a + Number(l.valor || 0), 0));
 
@@ -136,8 +142,18 @@ function payload(l) {
   };
 }
 
-function lancarTudo() {
-  if (props.prepararGrupo) { props.prepararGrupo(prontas.value.map(l=>({ref:l.ref,payload:payload(l)}))); return; }
+async function lancarTudo() {
+  if (props.prepararGrupo) {
+    if(adicionando.value) return;
+    adicionando.value=true; avisoGrupo.value=''; erroGrupo.value='';
+    try {
+      const notas=prontas.value.map(l=>({ref:l.ref,payload:payload(l)}));
+      const total=await props.prepararGrupo(notas);
+      avisoGrupo.value=notas.length+' documento(s) no grupo. Total: '+total+'.';
+    } catch(e) { erroGrupo.value=e.message || 'Não foi possível adicionar ao grupo.'; }
+    finally { adicionando.value=false; }
+    return;
+  }
   const n = prontas.value.length;
   if (!confirm(`Lançar ${n} nota(s) de serviço (${fmt(total.value)}) no ESL?\nNotas da mesma placa vão para a mesma OS aberta${pad.criarOs ? '; sem OS aberta, cria uma nova' : ''}.`)) return;
   lancar(prontas.value, payload);
@@ -149,11 +165,12 @@ const estado = (l) => (l.estado === 'conferir' && !pendencias(l).length ? ['read
 
 <template>
   <div class="xmltab">
-    <section class="card">
+    <details class="card config-lote" :open="configAberta" @toggle="configAberta=$event.target.open">
+      <summary>⚙ Configurações do lançamento — alterar somente se necessário</summary>
       <h3>Padrões do lote <small class="muted">— preencha uma vez; valem para todas as notas (cada prestador também “aprende” o que foi usado da última vez)</small></h3>
       <div class="grid">
         <label>Item do conjunto padrão<SearchPick  :model-value="pad.setItem || comumSet" @update:model-value="pad.setItem = $event" :options="opcoesSet" :search="searchSetItems" :local-search="localSetItems" placeholder="ex.: Freio - Lona" /></label>
-        <label>Serviço do catálogo padrão<SearchPick  :model-value="pad.produto || comumProduto" @update:model-value="pad.produto = $event" :options="opcoesProduto" :search="searchServices" placeholder="ex.: MÃO DE OBRA" /></label>
+        <label>Serviço do catálogo padrão<SearchPick  :model-value="pad.produto || comumProduto" @update:model-value="pad.produto = $event" :options="opcoesProduto" :search="searchServices" :local-search="localProducts" placeholder="ex.: MÃO DE OBRA" /></label>
         <label>Status<select v-model="pad.status"><option v-for="[v, t] in STATUS" :key="v" :value="v">{{ t }}</option></select></label>
         <label class="wide">Comentário (opcional, em todas)<input v-model="pad.comentario" /></label>
         <label class="inline"><input type="checkbox" v-model="pad.criarOs" /> Sem OS aberta para a placa → criar nova OS</label>
@@ -165,7 +182,7 @@ const estado = (l) => (l.estado === 'conferir' && !pendencias(l).length ? ['read
           <label>Tipo manutenção<select v-model="pad.tipo"><option v-for="[v, t] in TIPOS" :key="v" :value="v">{{ t }}</option></select></label>
         </template>
       </div>
-    </section>
+    </details>
 
     <label class="drop" @dragover.prevent @drop.prevent="addFiles($event.dataTransfer.files)">
       <input type="file" accept=".xml" multiple hidden @change="addFiles($event.target.files); $event.target.value = ''" />
@@ -214,7 +231,7 @@ const estado = (l) => (l.estado === 'conferir' && !pendencias(l).length ? ['read
                 <div class="grid">
                   <label>Prestador no ESL<SearchPick v-model="l.fornecedorSel" :search="searchPeople" /></label>
                   <label>Item do conjunto (só esta)<SearchPick v-model="l.setItem" :options="l.p.classificacao?.set?.options || []" :search="searchSetItems" :local-search="localSetItems" placeholder="usar padrão" /></label>
-                  <label>Serviço (só esta)<SearchPick v-model="l.produto" :options="(l.p.servicosSugeridos || []).map((x) => ({ id: x.id, text: x.text }))" :search="searchServices" placeholder="usar padrão" /></label>
+                  <label>Serviço (só esta)<SearchPick v-model="l.produto" :options="(l.p.servicosSugeridos || []).map((x) => ({ id: x.id, text: x.text }))" :search="searchServices" :local-search="localProducts" placeholder="usar padrão" /></label>
                   <label>Valor<input v-model="l.valor" /></label>
                   <label>Nº<input v-model="l.p.doc.numero" /></label>
                   <label>Data<input v-model="l.p.doc.date" /></label>
@@ -236,16 +253,17 @@ const estado = (l) => (l.estado === 'conferir' && !pendencias(l).length ? ['read
     </section>
 
     <TelaAoVivo :job="job" />
+    <p v-if="avisoGrupo" class="okc" role="status">{{ avisoGrupo }}</p><p v-if="erroGrupo" class="msg" role="alert">{{ erroGrupo }}</p>
     <div v-if="linhas.length" class="actionbar">
       <span class="muted small">{{ linhas.length }} nota(s) · {{ prontas.length }} pronta(s) · {{ linhas.filter((l) => l.estado === 'lançada').length }} lançada(s)</span>
       <span v-if="job && !job.fim" class="small">Lançando {{ job.feitos + 1 }}/{{ job.total }}… <a class="link" @click="cancelar">parar após a atual</a></span>
       <span v-if="job?.loteId" class="small muted" title="Use este ID no Histórico para filtrar e imprimir os pedidos deste envio">{{ job.loteId }}</span>
       <span class="spacer" />
       <button class="ghost" @click="limpar">Limpar lista</button>
-      <button class="big" :disabled="!prontas.length || (job && !job.fim) || !props.commitEnabled" @click="lancarTudo"
-        :title="props.commitEnabled ? '' : 'Ative ALLOW_COMMIT=true no backend'"><template v-if="props.prepararGrupo">Adicionar {{ prontas.length }} ao grupo</template><template v-else>LANÇAR {{ prontas.length }} SERVIÇO(S)</template></button>
+      <button class="big" :disabled="!prontas.length || adicionando || (job && !job.fim) || (!props.prepararGrupo && !props.commitEnabled)" @click="lancarTudo"
+        :title="props.commitEnabled ? '' : 'Ative ALLOW_COMMIT=true no backend'"><template v-if="props.prepararGrupo">{{ adicionando ? "Adicionando…" : "Adicionar "+prontas.length+" ao grupo" }}</template><template v-else>LANÇAR {{ prontas.length }} SERVIÇO(S)</template></button>
     </div>
   </div>
 </template>
 
-<style scoped>.nf-heading td{background:#8190a31c;border-top:2px solid #8190a344;padding:14px 10px;font-size:1rem}</style>
+<style scoped>.config-lote summary{cursor:pointer;font-weight:600;color:var(--brand2);padding:4px 0}.config-lote[open] summary{margin-bottom:16px}.nf-heading td{background:#8190a31c;border-top:2px solid #8190a344;padding:14px 10px;font-size:1rem}</style>

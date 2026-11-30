@@ -89,6 +89,7 @@ export async function adminCall(method, body, url = conexaoCfg.value.url) {
 
 // Catálogos de referência por sessão: pré-aquecimento, resultados imediatos e consulta remota quando necessário.
 const catalogos = new Map();
+const catalogRevision=ref(0);
 const normal = v => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 const catalogKey = kind => JSON.stringify([conexaoCfg.value.url,sessionId.value,kind]);
 function catalog(kind) {
@@ -108,16 +109,18 @@ function catalog(kind) {
   return c;
 }
 export function catalogLocal(kind,term='') {
+  catalogRevision.value;
   const needle=normal(term);
-  return [...catalog(kind).rows.values()].filter(r=>normal(r.nome||r.text).includes(needle)).slice(0,100);
+  return [...catalog(kind).rows.values()].filter(r=>normal([r.nome,r.text,r.codigo,r.grupo].filter(Boolean).join(' ')).includes(needle)).slice(0,100);
 }
 async function catalogSearch(kind,term='') {
   const c=catalog(kind), key=catalogKey(kind), t=normal(term);
   if(c.terms.has(t) && Date.now()-c.terms.get(t).at<300000) return c.terms.get(t).rows;
   if(c.pending.has(t)) return c.pending.get(t);
-  const p=call('GET','/api/lookup/'+kind+q({term})).then(rows=>{
+  const productKind=kind.startsWith('products:')?kind.split(':')[1]:null;
+  const p=call('GET','/api/lookup/'+(productKind?'products':kind)+q({term,kind:productKind})).then(rows=>{
     for(const row of rows) c.rows.set(String(row.id),row);
-    c.loaded=Date.now(); c.terms.set(t,{at:c.loaded,rows});
+    c.loaded=Date.now(); c.terms.set(t,{at:c.loaded,rows}); catalogRevision.value++;
     try { sessionStorage.setItem('esl_catalog:'+key,JSON.stringify({loaded:c.loaded,rows:[...c.rows.values()]})); } catch {}
     return rows;
   }).finally(()=>c.pending.delete(t));
@@ -125,7 +128,7 @@ async function catalogSearch(kind,term='') {
 }
 export async function warmCatalogs() {
   if(!sessionId.value) return;
-  await Promise.allSettled(['set-items','groups','warehouses'].map(k=>catalogSearch(k)));
+  await Promise.allSettled(['set-items','groups','warehouses','products:part','products:service'].map(k=>catalogSearch(k)));
 }
 export const api = {
   health: () => call('GET', '/api/health'),
@@ -143,7 +146,7 @@ export const api = {
   mntLancar: (payload) => call('POST', '/api/manutencao/lancar', payload),
   mntHistorico: () => call('GET', '/api/manutencao/historico'),
   vehicles: (term) => call('GET', '/api/lookup/vehicles' + q({ term })),
-  products: (term, kind) => call('GET', '/api/lookup/products' + q({ term, kind })),
+  products: (term, kind) => ['part','service'].includes(kind) ? catalogSearch('products:'+kind,term) : call('GET', '/api/lookup/products' + q({ term, kind })),
   people: (term) => call('GET', '/api/lookup/people' + q({ term })),
   employees: (term) => call('GET', '/api/lookup/employees' + q({ term })),
   setItems: (term) => catalogSearch('set-items',term),

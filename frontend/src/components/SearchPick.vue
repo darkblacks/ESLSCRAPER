@@ -59,7 +59,7 @@ watch(term, (v) => {
     } finally {
       if(seq===requestSeq) loading.value = false;
     }
-  }, 300);
+  }, props.localSearch ? 100 : 300);
 });
 
 /** Posiciona a lista colada no campo; abre para cima se não couber embaixo. */

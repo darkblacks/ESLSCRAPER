@@ -107,11 +107,11 @@ export async function getServiceOrder(s, id) {
 const PRODUCT_TYPES = { part: 'Purchase::Product::Part', service: 'Purchase::Product::Service' };
 
 export async function searchProducts(s, term, kind) {
-  if (!term || String(term).trim().length < 2) return [];
-  const list = await apiGet(s, `/purchase/products?term=${enc(term)}`);
+  if (term && String(term).trim().length < 2) return [];
+  const list = arr(await apiGet(s, `/purchase/products?term=${enc(term || '')}`));
   return list
     .filter((p) => !kind || !p.type || p.type === PRODUCT_TYPES[kind])
-    .slice(0, 25)
+    .slice(0, term ? 25 : 2000)
     .map((p) => ({
       id: p.id, codigo: p.code, nome: p.name, tipo: p.type_formatted, unidade: p.measurement_unit_name, grupo: p.purchase_group_name || p.group_name,
       ultimoValor: p.last_unitary_value ? Number(p.last_unitary_value) : null, text: p.label_name || `${p.code} - ${p.name}`,
