@@ -87,11 +87,11 @@ export function issues(g,n,p) {
    for(const it of n.itens){
      const acao=it.acao||(cfg.duvida==='cadastrar'?'cadastrar':'');
      if(acao==='existente'&&!it.produto?.id||!acao)f.push('Selecionar peça '+it.nItem);
-     if(acao==='cadastrar'&&(!it.novo.code||!it.novo.name||!it.novo.unitId||!(it.setItem||g.setItem||cfg.setItem)?.id||!(it.group||cfg.grupo)?.id))f.push('Cadastro da peça '+it.nItem);
+     if(acao==='cadastrar'&&(!it.novo.code||!it.novo.name||!it.novo.unitId||!(it.setItem||n.override.setItem||g.setItem||cfg.setItem)?.id||!(it.group||cfg.grupo)?.id))f.push('Cadastro da peça '+it.nItem);
    }
  } else {
    if(!d.prestador?.cnpj)f.push('CNPJ do prestador');
-   if(!(n.servico.setItem||g.setItem||cfg.setItem)?.id)f.push('Classificação do serviço');
+   if(!(n.servico.setItem||n.override.setItem||g.setItem||cfg.setItem)?.id)f.push('Classificação do serviço');
    if(!(n.servico.produto||cfg.produto)?.id)f.push('Serviço do catálogo');
    if(!(Number(n.servico.valor)>0))f.push('Valor do serviço');
  }
@@ -107,12 +107,12 @@ export function build(g,n,p,units=[]) {
    nova:{odometer:km||null,corporationId:filialOs?.id,corporationText:filialOs?.text,maintenanceType:cfg.tipo,date:n.tipo==='pecas'?n.p.date:d.date,time:n.tipo==='pecas'?n.p.time:d.time,workshopType:cfg.oficina||'outsourced',oficinaId:fornecedor.id,oficinaText:fornecedor.nome,receptionResponsible:cfg.responsavel,description:(n.tipo==='pecas'?'Peças - ':'Serviços - ')+fornecedor.nome}
  };
  let payload;
- if(n.tipo==='pecas')payload={nf:d,date:n.p.date,time:n.p.time,fornecedor,os,filial:cfg.filial,almoxarifado:{id:cfg.almoxarifado.id,nome:cfg.almoxarifado.text},tipoEntrada:n.override.refazer?'pedido':setting(g,n,p,'tipoNf'),refazerComoPedido:!!n.override.refazer,corrigirPedido:!!n.override.corrigir,completarOsBaixa:!!n.override.completar,condicaoPagamento:n.override.condicao|| (cfg.condicao!=='auto'?cfg.condicao:n.p.pagamento?.condicao)||'A PRAZO',baixa:{employeeId:cfg.solicitante?.id,employeeText:cfg.solicitante?.text},comentarioOs:cfg.comentarioOs,comentarioNf:cfg.comentario||'',itens:n.itens.map(it=>{
+ if(n.tipo==='pecas')payload={nf:d,date:n.p.date,time:n.p.time,fornecedor,os,filial:cfg.filial,almoxarifado:{id:cfg.almoxarifado.id,nome:cfg.almoxarifado.text},tipoEntrada:n.override.refazer?'pedido':setting(g,n,p,'tipoNf'),refazerComoPedido:!!n.override.refazer,corrigirPedido:!!n.override.corrigir,completarOsBaixa:!!n.override.completar,condicaoPagamento:(cfg.condicao!=='auto'?cfg.condicao:n.p.pagamento?.condicao)||'A PRAZO',baixa:{employeeId:cfg.solicitante?.id,employeeText:cfg.solicitante?.text},comentarioOs:cfg.comentarioOs,comentarioNf:cfg.comentario||'',itens:n.itens.map(it=>{
    const acao=it.acao||(cfg.duvida==='cadastrar'?'cadastrar':'');
-   const set=it.setItem||g.setItem||cfg.setItem,grp=it.group||cfg.grupo;
+   const set=it.setItem||n.override.setItem||g.setItem||cfg.setItem,grp=it.group||cfg.grupo;
    return {nItem:it.nItem,cProd:it.cProd,descricao:it.descricao,quantidade:it.quantidade,valorUnitario:it.valorUnitario,desconto:it.desconto,frete:it.frete,acao,produto:acao==='existente'?it.produto:null,novo:acao==='cadastrar'?{...it.novo,unitText:units.find(u=>String(u.id)===String(it.novo.unitId))?.nome||it.novo.unitText,setItemId:set.id,setItemText:set.text,groupId:grp.id,groupText:grp.text}:null};
  })};
- else {const set=n.servico.setItem||g.setItem||cfg.setItem,prod=n.servico.produto||cfg.produto;
+ else {const set=n.servico.setItem||n.override.setItem||g.setItem||cfg.setItem,prod=n.servico.produto||cfg.produto;
  payload={doc:d,fornecedor,os,comentario:n.override.comentario??cfg.comentario,servicos:[{nItem:1,setItemId:set.id,setItemText:set.text,status:n.servico.status||cfg.status,productId:prod.id,productText:prod.text,valor:Number(n.servico.valor),descricao:d.discriminacao||d.itens?.[0]?.descricao||''}]};}
  return copy({ref:n.ref,tipo:n.tipo,payload});
 }
