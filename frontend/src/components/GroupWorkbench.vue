@@ -6,7 +6,7 @@ import BuscaXmlChave from './BuscaXmlChave.vue';
 import TelaAoVivo from './TelaAoVivo.vue';
 import TelasEsl from './TelasEsl.vue';
 import { ls, save } from './useLote.js';
-import { copy, plate, money, defaults, createGroup, detectXml, hydrate, effectiveVehicle, effectiveOs, setting, dest, value, editable, issues, build, reconcile } from './group-model.js';
+import { copy, plate, money, defaults, createGroup, detectXml, hydrate, effectiveVehicle, effectiveOs, setting, dest, needsOs, canCreateOs, value, editable, issues, build, reconcile } from './group-model.js';
 const props=defineProps({commitEnabled:Boolean});
 const confirm = message => window.confirm(message);
 const groups=reactive(Array.from({length:4},(_,i)=>createGroup(i+1)));
@@ -28,7 +28,10 @@ const ready=(g,n)=>editable(n)&&!issues(g,n,prefs).length;
 const pending=g=>g.notas.filter(n=>n.estado!=='lançada'&&!ready(g,n)).length;
 const remaining=g=>g.notas.filter(n=>n.estado!=='lançada');
 const canSend=g=>!active(g)&&!g.loading&&remaining(g).length>0&&remaining(g).every(n=>ready(g,n));
-const osRef=o=>({id:o.id,text:'OS '+o.numero,placa:o.placa});
+const osRef=o=>({id:o.id,text:'OS '+o.numero,placa:o.placa,sub:o.placa});
+const searchOs=async t=>(await api.serviceOrders(t,'pending')).filter(o=>o.status==='pending').map(osRef);
+function selectGroupOs(g,o){g.osReq=(g.osReq||0)+1;g.os=o;g.osError='';if(o?.placa&&plate(g.veiculo?.placa)!==plate(o.placa)){g.veiculo={placa:o.placa,text:o.placa};g.km='';}if(o&&!g.osOptions.some(x=>String(x.id)===String(o.id)))g.osOptions.push(o);}
+function selectNoteOs(e,o){e.osReq++;e.draft.override.os=o;if(o?.placa&&plate(effectiveVehicle(e.g,e.draft)?.placa)!==plate(o.placa)){e.draft.override.veiculo={placa:o.placa,text:o.placa};e.draft.override.km='';e.draft.kmCorrecao=null;e.draft.kmConfirmado=false;}}
 async function loadOs(target,v){
  target.os=null;target.osOptions=[];
  const token=(target.osReq||0)+1;target.osReq=token;
@@ -74,7 +77,7 @@ function openEditor(g,n){
  e.osOptions=(n.p.osSugeridas||[]).filter(o=>o.status==='pending'&&(!v||plate(o.placa)===plate(v.placa))).map(osRef);
  if(g.osOptions.length&&v&&plate(g.veiculo?.placa)===plate(v.placa))e.osOptions=g.osOptions;
  const selected=effectiveOs(g,e.draft);if(selected&&!e.osOptions.some(o=>String(o.id)===String(selected.id)))e.osOptions.push(selected);
- if(v?.placa) { const token=++e.osReq;api.serviceOrders(v.placa,'pending').then(rows=>{if(e.osReq===token)e.osOptions=rows.filter(o=>plate(o.placa)===plate(v.placa)).map(osRef);}).catch(err=>{if(e.osReq===token)e.osError=err.message;}); }
+ if(dest(g,e.draft,prefs)==='os'&&v?.placa) { const token=++e.osReq;api.serviceOrders(v.placa,'pending').then(rows=>{if(e.osReq===token)e.osOptions=rows.filter(o=>plate(o.placa)===plate(v.placa)).map(osRef);}).catch(err=>{if(e.osReq===token)e.osError=err.message;}); }
 }
 async function editVehicle(e,v){
  e.draft.override.veiculo=v;e.draft.override.os=null;e.draft.override.km='';e.draft.kmCorrecao=null;e.draft.kmConfirmado=false;e.osOptions=[];
@@ -138,12 +141,17 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
    <article v-for="g in groups" :key="g.id" class="work-group">
     <header class="group-head"><h3>Grupo 0{{ g.id }}</h3><span class="badge" :class="active(g)?'ready':'ok'">{{ g.job&&!g.job.fim ? (g.job.worker?'Worker '+g.job.worker+' · '+g.job.estado:g.job.estado):'Disponível' }}</span></header>
     <fieldset class="group-fields" :disabled="active(g)" :class="{locked:active(g)}">
+     <label class="inline os-toggle"><input type="checkbox" v-model="g.aplicarOs" /> Aplicar peças na OS e dar baixa</label>
+     <p class="muted small os-toggle">{{ g.aplicarOs ? "Peças: entrada + aplicação na OS + baixa." : "Peças: somente entrada em estoque, sem placa ou OS." }} Serviços sempre precisam de OS.</p>
+     <template v-if="needsOs(g,prefs)">
      <label>Veículo<SearchPick :model-value="g.veiculo" @update:model-value="v=>groupVehicle(g,v)" :local-search="t=>local('vehicles',t)" :search="t=>search('vehicles',t)" placeholder="Placa ou frota" /><button v-if="g.veiculo" type="button" class="text-btn" @click="groupVehicle(g,null)">Limpar</button></label>
-     <label>OS <span class="muted">(opcional)</span><select v-model="g.os"><option :value="null">Automática pela placa</option><option v-for="o in g.osOptions" :key="o.id" :value="o">{{ o.text }}</option></select></label>
+     <label>OS existente<SearchPick :model-value="g.os" :options="g.osOptions" :search="searchOs" @update:model-value="o=>selectGroupOs(g,o)" placeholder="Buscar pelo número da OS" /><button v-if="g.os" type="button" class="text-btn" @click="g.os=null">Limpar OS</button></label>
+     <label class="inline os-toggle"><input type="checkbox" v-model="g.criarOs"/> Permitir criar OS se não houver aberta</label>
+     <label v-if="g.criarOs&&!g.os">Hodômetro <span class="muted">(opcional)</span><input v-model.trim="g.km" inputmode="numeric" placeholder="Não informado" /></label>
+     </template>
      <label>Conjunto / item padrão<SearchPick v-model="g.setItem" :local-search="t=>local('set-items',t)" :search="t=>search('set-items',t)" placeholder="Classificação" /><button v-if="g.setItem" type="button" class="text-btn" @click="g.setItem=null">Limpar</button></label>
-     <label>Hodômetro <span class="muted">(opcional)</span><input v-model.trim="g.km" inputmode="numeric" placeholder="Não informado" /></label>
     </fieldset>
-    <p v-if="g.osError" class="msg">{{ g.osError }}</p>
+    <p v-if="needsOs(g,prefs)&&g.osError" class="msg">{{ g.osError }}</p>
     <label class="upload-mini" :class="{locked:active(g)||g.loading}" @dragover.prevent @drop.prevent="add(g,$event.dataTransfer.files)">
      <input type="file" hidden accept=".xml" multiple :disabled="active(g)||g.loading" @change="add(g,$event.target.files);$event.target.value=''" />
      <b>{{ g.loading?'Lendo XMLs…':'＋ Arraste XMLs ou selecione arquivos' }}</b><small>Peças e serviços no mesmo grupo</small>
@@ -190,12 +198,16 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
       <h3>Conferência</h3>
       <div class="edit-grid">
        <label>Fornecedor no ESL<SearchPick v-model="editor.draft.fornecedor" :search="t=>search('people',t)" :local-search="t=>local('people',t)" /></label>
-       <label>Veículo<SearchPick :model-value="effectiveVehicle(editor.g,editor.draft)" @update:model-value="v=>editVehicle(editor,v)" :search="t=>search('vehicles',t)" :local-search="t=>local('vehicles',t)" /></label>
-       <label>OS<select :value="effectiveOs(editor.g,editor.draft)?.id||''" @change="editor.draft.override.os=editor.osOptions.find(o=>String(o.id)===$event.target.value)||null"><option value="">Automática pela placa</option><option v-for="o in editor.osOptions" :key="o.id" :value="o.id">{{ o.text }}</option></select></label>
-       <label>Hodômetro (opcional)<input :value="editor.draft.override.km??(editor.draft.kmCorrecao?editor.draft.km:editor.g.km)" inputmode="numeric" @input="editor.draft.override.km=$event.target.value;editor.draft.kmConfirmado=false" placeholder="Não informado" /></label>
+       <label v-if="editor.draft.tipo==='pecas'">Destino desta NF<select :value="dest(editor.g,editor.draft,prefs)" @change="editor.draft.override.destino=$event.target.value"><option value="estoque">Somente entrada em estoque</option><option value="os">Entrada + OS + baixa</option></select></label>
+        <template v-if="dest(editor.g,editor.draft,prefs)==='os'">
+        <label>Veículo<SearchPick :model-value="effectiveVehicle(editor.g,editor.draft)" @update:model-value="v=>editVehicle(editor,v)" :search="t=>search('vehicles',t)" :local-search="t=>local('vehicles',t)" /></label>
+       <label>OS existente<SearchPick :model-value="effectiveOs(editor.g,editor.draft)" :options="editor.osOptions" :search="searchOs" @update:model-value="o=>selectNoteOs(editor,o)" placeholder="Buscar pelo número da OS"/><button type="button" v-if="effectiveOs(editor.g,editor.draft)" class="text-btn" @click="editor.draft.override.os=null">Limpar OS</button></label>
+        <label class="inline"><input type="checkbox" :checked="canCreateOs(editor.g,editor.draft)" @change="editor.draft.override.criarOs=$event.target.checked"/> Permitir criar OS se necessário</label>
+       <label v-if="canCreateOs(editor.g,editor.draft)&&!effectiveOs(editor.g,editor.draft)">Hodômetro (opcional)<input :value="editor.draft.override.km??(editor.draft.kmCorrecao?editor.draft.km:editor.g.km)" inputmode="numeric" @input="editor.draft.override.km=$event.target.value;editor.draft.kmConfirmado=false" placeholder="Não informado" /></label>
+        </template>
       </div>
-      <p v-if="editor.osError" class="msg">{{ editor.osError }}</p>
-      <div v-if="editor.draft.kmCorrecao" class="note-card"><p class="warnc">{{ editor.draft.kmCorrecao.mensagem }}</p><button v-if="editor.draft.kmCorrecao.sugestao!=null" class="ghost" @click="editor.draft.override.km=String(editor.draft.kmCorrecao.sugestao);editor.draft.kmConfirmado=false">Usar sugestão {{ editor.draft.kmCorrecao.sugestao }} km</button><label class="inline"><input type="checkbox" v-model="editor.draft.kmConfirmado" /> Confirmo a leitura real na data da OS</label></div>
+      <p v-if="dest(editor.g,editor.draft,prefs)==='os'&&editor.osError" class="msg">{{ editor.osError }}</p>
+      <div v-if="dest(editor.g,editor.draft,prefs)==='os'&&editor.draft.kmCorrecao" class="note-card"><p class="warnc">{{ editor.draft.kmCorrecao.mensagem }}</p><button v-if="editor.draft.kmCorrecao.sugestao!=null" class="ghost" @click="editor.draft.override.km=String(editor.draft.kmCorrecao.sugestao);editor.draft.kmConfirmado=false">Usar sugestão {{ editor.draft.kmCorrecao.sugestao }} km</button><label class="inline"><input type="checkbox" v-model="editor.draft.kmConfirmado" /> Confirmo a leitura real na data da OS</label></div>
       <h3>{{ editor.draft.tipo==='pecas'?'Peças da NF':'Serviço do catálogo' }}</h3>
       <template v-if="editor.draft.tipo==='pecas'">
        <article v-for="it in editor.draft.itens" :key="it.nItem" class="edit-item">
@@ -226,7 +238,6 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
        <div class="edit-grid">
         <template v-if="editor.draft.tipo==='pecas'">
          <label>Tipo de entrada<select :value="setting(editor.g,editor.draft,prefs,'tipoNf')" @change="editor.draft.override.tipoNf=$event.target.value"><option value="pedido">Pedido</option><option value="avulsa">Avulsa</option></select></label>
-         <label>Destino<select :value="dest(editor.g,editor.draft,prefs)" @change="editor.draft.override.destino=$event.target.value"><option value="os">Entrada + OS + baixa</option><option value="estoque">Somente estoque</option></select></label>
          <label>Condição de pagamento<select v-model="editor.draft.override.condicao"><option :value="undefined">Automática / padrão</option><option v-for="c in payments" :key="c">{{ c }}</option></select></label>
          <label>Filial da NF<select :value="editor.draft.override.filial||editor.draft.p.filial||prefs.pecas.filial" @change="editor.draft.override.filial=$event.target.value"><option value="">Padrão</option><option v-for="f in filiais" :key="f.id" :value="f.nome">{{ f.nome }}</option></select></label>
         </template>
@@ -244,7 +255,7 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
      <header><h2>Configurações padrão</h2><button class="ghost" @click="settings=null">×</button></header>
      <div class="dialog-body">
       <h3>Peças</h3><div class="edit-grid">
-       <label>Destino<select v-model="settings.pecas.destino"><option value="os">Entrada + OS + baixa</option><option value="estoque">Somente estoque</option></select></label>
+       <p class="muted small">Na bancada, o destino é definido em cada grupo. Peças iniciam em modo estoque.</p>
        <label>Tipo de entrada<select v-model="settings.pecas.tipoNf"><option value="pedido">Pedido</option><option value="avulsa">Avulsa</option></select></label>
        <label>Pagamento<select v-model="settings.pecas.condicao"><option value="auto">Automático XML</option><option v-for="c in payments" :key="c">{{c}}</option></select></label>
        <label>Filial NF<select v-model="settings.pecas.filial"><option value="">Selecione</option><option v-for="f in filiais" :key="f.id" :value="f.nome">{{f.nome}}</option></select></label>
@@ -258,7 +269,7 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
        <label>Responsável recepção<input v-model="settings.pecas.responsavel"/></label>
        <label>Manutenção<select v-model="settings.pecas.tipo"><option v-for="[v,t] in types" :key="v" :value="v">{{t}}</option></select></label>
        <label>Comentário OS<input v-model="settings.pecas.comentarioOs"/></label>
-       <label class="inline"><input type="checkbox" v-model="settings.pecas.criarOs"/> Criar OS se necessário</label>
+       
       </div>
       <h3>Serviços</h3><div class="edit-grid">
        <label>Conjunto / item<SearchPick v-model="settings.servicos.setItem" :search="t=>search('set-items',t)" :local-search="t=>local('set-items',t)"/></label>
@@ -268,7 +279,7 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
        <label>Responsável recepção<input v-model="settings.servicos.responsavel"/></label>
        <label>Manutenção<select v-model="settings.servicos.tipo"><option v-for="[v,t] in types" :key="v" :value="v">{{t}}</option></select></label>
        <label>Comentário<input v-model="settings.servicos.comentario"/></label>
-       <label class="inline"><input type="checkbox" v-model="settings.servicos.criarOs"/> Criar OS se necessário</label>
+       
       </div>
      </div>
      <footer><button class="ghost" @click="settings=null">Cancelar</button><button @click="saveSettings">Salvar padrões</button></footer>
@@ -282,7 +293,7 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
 .workbench{display:grid;gap:12px}.bench-header,.group-head,.group-footer,.note-top,.bench-dialog>header,.bench-dialog>footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .bench-header h2,.group-head h3,.bench-dialog h2{margin:0}.bench-header p,.catalog-state{margin:3px 0}.bench-tools,.note-actions,.group-progress{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .bench-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.work-group{min-width:0;display:flex;flex-direction:column;gap:12px;background:#111722;border:1px solid #2a3546;border-radius:10px;padding:15px}
-.group-fields{border:0;margin:0;padding:0;min-width:0}.group-fields,.edit-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.group-fields label,.edit-grid label{min-width:0;display:grid;gap:5px}.edit-grid .inline{display:flex}.group-fields input,.group-fields select,.edit-grid input,.edit-grid select{width:100%}
+.group-fields{border:0;margin:0;padding:0;min-width:0}.group-fields,.edit-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.group-fields .os-toggle{grid-column:1/-1;margin:0}.group-fields label.inline{display:flex;align-items:center;gap:8px}.group-fields input[type=checkbox],.edit-grid input[type=checkbox]{width:auto}.group-fields label,.edit-grid label{min-width:0;display:grid;gap:5px}.edit-grid .inline{display:flex}.group-fields input,.group-fields select,.edit-grid input,.edit-grid select{width:100%}
 .upload-mini{display:grid;place-items:center;gap:4px;border:1px dashed #536478;border-radius:7px;padding:16px;cursor:pointer;background:#151e2b}.upload-mini:hover{background:#202c3d}.locked{pointer-events:none;opacity:.65}
 .notes-list{display:grid;gap:7px;flex:1;align-content:start;min-height:64px}.empty-notes{text-align:center;padding:16px;margin:0}
 .note-card,.edit-item{border:1px solid #2c3747;border-radius:7px;padding:10px;background:#151e2b;display:grid;gap:7px;min-width:0}.note-top{justify-content:flex-start;flex-wrap:wrap}.note-top strong{margin-left:auto}.note-type{font-size:11px;background:#253a55;color:#b5d1ff;padding:3px 6px;border-radius:4px}.note-sub{font-size:12px;color:#a9b7c8;overflow-wrap:anywhere}
