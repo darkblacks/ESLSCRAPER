@@ -93,10 +93,10 @@ function saveEditor(){
 }
 function move(g,i,d){if(active(g)||i+d<0||i+d>=g.notas.length)return;[g.notas[i],g.notas[i+d]]=[g.notas[i+d],g.notas[i]];}
 function remove(g,n){if(!active(g))g.notas=g.notas.filter(x=>x!==n);}
-function recover(g,n,kind){
+function recover(g,n,kind,forceNew=false){
  if(n.duplicadoLocal||active(g))return;
- if(kind==='completar'&&!confirm('A entrada existente será preservada. Confirme que esta NF ainda não teve baixa manual no estoque e selecione a OS correta. Continuar?'))return;
- openEditor(g,n);if(editor.value){const d=editor.value.draft;d.override[kind]=true;d.estado='conferir';d.erro='';if(kind==='completar'){d.override.destino='os';d.override.criarOs=false;delete d.override.refazer;delete d.override.corrigir;}}
+ if(kind==='completar'&&!confirm('A entrada existente será preservada. Confirme que esta NF ainda não teve baixa manual no estoque.'+(forceNew?' Uma OS NOVA será criada, mesmo se houver outra aberta.':' Selecione a OS correta.')+' Continuar?'))return;
+ openEditor(g,n);if(editor.value){const d=editor.value.draft;d.override[kind]=true;d.estado='conferir';d.erro='';if(kind==='completar'){d.override.destino='os';d.override.novaOs=forceNew;d.override.criarOs=forceNew;if(forceNew)d.override.os=null;delete d.override.refazer;delete d.override.corrigir;}}
 }
 async function launch(g){
  if(!canSend(g)||!props.commitEnabled)return;
@@ -174,9 +174,10 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
        <button v-if="!active(g)" class="ghost small" @click="remove(g,n)" aria-label="Remover nota">×</button>
       </div>
       <small v-if="n.erro" class="msg block">{{ n.erro }}</small>
-      <small v-if="n.p&&editable(n)&&issues(g,n,prefs).length" class="warnc block">{{ issues(g,n,prefs).join(' · ') }}</small>
+      <small v-if="n.p&&(editable(n)||n.estado==='bloqueada')&&issues(g,n,prefs).length" class="warnc block">{{ issues(g,n,prefs).join(' · ') }}</small>
       <button v-if="n.estado==='bloqueada'&&n.p?.duplicidade?.completavel&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'completar')">Completar OS e baixa (sem nova entrada)</button>
-       <small v-if="n.override?.completar" class="block muted">Entrada existente: somente OS e baixa.</small>
+       <button v-if="n.estado==='bloqueada'&&n.p?.duplicidade?.completavel&&!n.p.duplicidade.completavel.osId&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'completar',true)">Criar nova OS + baixa (sem nova entrada)</button>
+       <small v-if="n.override?.completar" class="block muted">Entrada existente: {{ n.override.novaOs?'nova OS e baixa':'somente OS e baixa' }}.</small>
        <button v-if="n.estado==='bloqueada'&&n.p?.duplicidade?.refazivel&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'refazer')">Refazer como Pedido</button>
       <button v-if="n.estado==='bloqueada'&&n.p?.duplicidade?.corrigivel&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'corrigir')">Corrigir pedido</button>
       <button v-if="n.p&&n.tipo==='pecas'&&n.estado==='conferir'&&!active(g)" class="ghost small" @click="confirm('Reinterpretar a NF-e como serviço? As edições desta nota serão substituídas.')&&preview(g,n,'servicos')">Tratar como serviço</button>
@@ -201,12 +202,13 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
       <h3>Conferência</h3>
       <div class="edit-grid">
        <label>Fornecedor no ESL<SearchPick v-model="editor.draft.fornecedor" :search="t=>search('people',t)" :local-search="t=>local('people',t)" /></label>
-       <p v-if="editor.draft.override.completar" class="muted">Entrada existente conferida no lançamento. Somente aplicação na OS e baixa; selecione a OS e confirme o almoxarifado nas configurações.</p>
+       <p v-if="editor.draft.override.completar" class="muted">Entrada existente conferida no lançamento. Somente aplicação na OS e baixa; confirme o almoxarifado nas configurações.</p>
         <label v-if="editor.draft.tipo==='pecas'&&!editor.draft.override.completar">Destino desta NF<select :value="dest(editor.g,editor.draft,prefs)" @change="editor.draft.override.destino=$event.target.value"><option value="estoque">Somente entrada em estoque</option><option value="os">Entrada + OS + baixa</option></select></label>
         <template v-if="dest(editor.g,editor.draft,prefs)==='os'">
         <label>Veículo<SearchPick :model-value="effectiveVehicle(editor.g,editor.draft)" @update:model-value="v=>editVehicle(editor,v)" :search="t=>search('vehicles',t)" :local-search="t=>local('vehicles',t)" /></label>
-       <label>OS existente<SearchPick :model-value="effectiveOs(editor.g,editor.draft)" :options="editor.osOptions" :search="searchOs" @update:model-value="o=>selectNoteOs(editor,o)" placeholder="Buscar pelo número da OS"/><button type="button" v-if="effectiveOs(editor.g,editor.draft)" class="text-btn" @click="editor.draft.override.os=null">Limpar OS</button></label>
-        <label class="inline"><input type="checkbox" :checked="canCreateOs(editor.g,editor.draft)" @change="editor.draft.override.criarOs=$event.target.checked"/> Permitir criar OS se necessário</label>
+       <label v-if="editor.draft.override.completar&&!editor.draft.p.duplicidade?.completavel?.osId" class="inline"><input type="checkbox" :checked="!!editor.draft.override.novaOs" @change="editor.draft.override.novaOs=$event.target.checked;editor.draft.override.criarOs=$event.target.checked;if($event.target.checked)editor.draft.override.os=null"/> Criar uma OS nova (mesmo se houver outra aberta)</label>
+        <label v-if="!editor.draft.override.novaOs">OS existente<SearchPick :model-value="effectiveOs(editor.g,editor.draft)" :options="editor.osOptions" :search="searchOs" @update:model-value="o=>selectNoteOs(editor,o)" placeholder="Buscar pelo número da OS"/><button type="button" v-if="effectiveOs(editor.g,editor.draft)" class="text-btn" @click="editor.draft.override.os=null">Limpar OS</button></label>
+        <label v-if="!editor.draft.override.completar" class="inline"><input type="checkbox" :checked="canCreateOs(editor.g,editor.draft)" @change="editor.draft.override.criarOs=$event.target.checked"/> Permitir criar OS se necessário</label>
        <label v-if="canCreateOs(editor.g,editor.draft)&&!effectiveOs(editor.g,editor.draft)">Hodômetro (opcional)<input :value="editor.draft.override.km??(editor.draft.kmCorrecao?editor.draft.km:editor.g.km)" inputmode="numeric" @input="editor.draft.override.km=$event.target.value;editor.draft.kmConfirmado=false" placeholder="Não informado" /></label>
         </template>
       </div>
