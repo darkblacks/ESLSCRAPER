@@ -51,8 +51,14 @@ export function kmFor(g,n) { return String((n.override.km??(n.kmCorrecao?n.km:g.
 export function issues(g,n,p) {
  if(!n.p) return [n.erro||'Aguardando leitura'];
  if(n.duplicadoLocal) return ['XML repetido na bancada'];
- if(n.estado==='bloqueada'&&!n.override.refazer&&!n.override.corrigir) return [n.p.duplicidade?.motivos?.join(' ')||'Nota já lançada'];
+ if(n.estado==='bloqueada'&&!n.override.refazer&&!n.override.corrigir&&!n.override.completar) return [n.p.duplicidade?.motivos?.join(' ')||'Nota já lançada'];
  const f=[], d=n.doc, cfg=p[n.tipo], os=effectiveOs(g,n), v=effectiveVehicle(g,n), km=kmFor(g,n);
+ if(n.override.completar){
+   if(n.tipo!=='pecas'||!n.p.duplicidade?.completavel||n.override.refazer||n.override.corrigir)f.push('Complemento não autorizado');
+   if(dest(g,n,p)!=='os'||!os)f.push('Selecionar OS existente para o complemento');
+   if(n.p.duplicidade?.completavel?.osId&&String(os?.id)!==String(n.p.duplicidade.completavel.osId))f.push('Retomar na mesma OS');
+   if(n.itens?.some(it=>it.acao!=='existente'))f.push('Usar apenas peças já cadastradas da entrada');
+ }
  if(!d.numero)f.push('Número da nota');if(!(n.tipo==='pecas'?n.p.date:d.date))f.push('Data de emissão');
  if(!n.fornecedor?.id)f.push('Fornecedor');
  if(dest(g,n,p)==='os'){
@@ -93,7 +99,7 @@ export function build(g,n,p,units=[]) {
    nova:{odometer:km||null,corporationId:filialOs?.id,corporationText:filialOs?.text,maintenanceType:setting(g,n,p,'tipo'),date:n.tipo==='pecas'?n.p.date:d.date,time:n.tipo==='pecas'?n.p.time:d.time,workshopType:cfg.oficina||'outsourced',oficinaId:fornecedor.id,oficinaText:fornecedor.nome,receptionResponsible:cfg.responsavel,description:'Serviços - '+fornecedor.nome}
  };
  let payload;
- if(n.tipo==='pecas')payload={nf:d,date:n.p.date,time:n.p.time,fornecedor,os,filial:n.override.filial||n.p.filial||cfg.filial,almoxarifado:{id:cfg.almoxarifado.id,nome:cfg.almoxarifado.text},tipoEntrada:n.override.refazer?'pedido':setting(g,n,p,'tipoNf'),refazerComoPedido:!!n.override.refazer,corrigirPedido:!!n.override.corrigir,condicaoPagamento:n.override.condicao|| (cfg.condicao!=='auto'?cfg.condicao:n.p.pagamento?.condicao)||'A PRAZO',baixa:{employeeId:cfg.solicitante?.id,employeeText:cfg.solicitante?.text},comentarioOs:cfg.comentarioOs,comentarioNf:n.override.comentario||'',itens:n.itens.map(it=>{
+ if(n.tipo==='pecas')payload={nf:d,date:n.p.date,time:n.p.time,fornecedor,os,filial:n.override.filial||n.p.filial||cfg.filial,almoxarifado:{id:cfg.almoxarifado.id,nome:cfg.almoxarifado.text},tipoEntrada:n.override.refazer?'pedido':setting(g,n,p,'tipoNf'),refazerComoPedido:!!n.override.refazer,corrigirPedido:!!n.override.corrigir,completarOsBaixa:!!n.override.completar,condicaoPagamento:n.override.condicao|| (cfg.condicao!=='auto'?cfg.condicao:n.p.pagamento?.condicao)||'A PRAZO',baixa:{employeeId:cfg.solicitante?.id,employeeText:cfg.solicitante?.text},comentarioOs:cfg.comentarioOs,comentarioNf:n.override.comentario||'',itens:n.itens.map(it=>{
    const acao=it.acao||(cfg.duvida==='cadastrar'?'cadastrar':'');
    const set=it.setItem||g.setItem||cfg.setItem,grp=it.group||cfg.grupo;
    return {nItem:it.nItem,cProd:it.cProd,descricao:it.descricao,quantidade:it.quantidade,valorUnitario:it.valorUnitario,desconto:it.desconto,frete:it.frete,acao,produto:acao==='existente'?it.produto:null,novo:acao==='cadastrar'?{...it.novo,unitText:units.find(u=>String(u.id)===String(it.novo.unitId))?.nome||it.novo.unitText,setItemId:set.id,setItemText:set.text,groupId:grp.id,groupText:grp.text}:null};
