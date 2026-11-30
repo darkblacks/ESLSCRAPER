@@ -198,7 +198,9 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
       <h3>Conferência</h3>
       <div class="edit-grid">
        <label>Fornecedor no ESL<SearchPick v-model="editor.draft.fornecedor" :search="t=>search('people',t)" :local-search="t=>local('people',t)" /></label>
-       <label>Veículo<SearchPick :model-value="effectiveVehicle(editor.g,editor.draft)" @update:model-value="v=>editVehicle(editor,v)" :search="t=>search('vehicles',t)" :local-search="t=>local('vehicles',t)" /></label>
+       <label v-if="editor.draft.tipo==='pecas'">Destino desta NF<select :value="dest(editor.g,editor.draft,prefs)" @change="editor.draft.override.destino=$event.target.value"><option value="estoque">Somente entrada em estoque</option><option value="os">Entrada + OS + baixa</option></select></label>
+        <template v-if="dest(editor.g,editor.draft,prefs)==='os'">
+        <label>Veículo<SearchPick :model-value="effectiveVehicle(editor.g,editor.draft)" @update:model-value="v=>editVehicle(editor,v)" :search="t=>search('vehicles',t)" :local-search="t=>local('vehicles',t)" /></label>
        <label>OS existente<SearchPick :model-value="effectiveOs(editor.g,editor.draft)" :options="editor.osOptions" :search="searchOs" @update:model-value="o=>selectNoteOs(editor,o)" placeholder="Buscar pelo número da OS"/><button type="button" v-if="effectiveOs(editor.g,editor.draft)" class="text-btn" @click="editor.draft.override.os=null">Limpar OS</button></label>
         <label class="inline"><input type="checkbox" :checked="canCreateOs(editor.g,editor.draft)" @change="editor.draft.override.criarOs=$event.target.checked"/> Permitir criar OS se necessário</label>
        <label v-if="canCreateOs(editor.g,editor.draft)&&!effectiveOs(editor.g,editor.draft)">Hodômetro (opcional)<input :value="editor.draft.override.km??(editor.draft.kmCorrecao?editor.draft.km:editor.g.km)" inputmode="numeric" @input="editor.draft.override.km=$event.target.value;editor.draft.kmConfirmado=false" placeholder="Não informado" /></label>
