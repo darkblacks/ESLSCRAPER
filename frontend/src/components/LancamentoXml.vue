@@ -207,7 +207,7 @@ async function imprimirTudo() {
       </table>
     </section>
 
-    <GroupWorkbench v-show="aba === 'grupos'" :commit-enabled="commitEnabled" />
+    <GroupWorkbench v-show="aba === 'grupos'" :active-view="aba === 'grupos'" :commit-enabled="commitEnabled" />
     <KeepAlive>
       <LoteServicos v-if="aba === 'servicos'" :commit-enabled="commitEnabled" />
       <LotePecas v-else-if="aba === 'pecas'" :commit-enabled="commitEnabled" />
