@@ -129,7 +129,7 @@ function enter() {
       <div v-if="open" ref="pop" class="pick-pop solto" :style="pos">
         <input ref="input" v-model="term" placeholder="Buscar…" @keydown.enter.prevent="enter" />
         <ul>
-          <li v-if="loading" class="muted">buscando…</li>
+          <li v-if="loading" class="muted">{{ lista.length ? "Consultando resultados adicionais…" : "Buscando no ESL…" }}</li>
           <li v-for="o in lista" :key="o.id" @click="pick(o)">
             {{ o.text }}<small v-if="o.sub">{{ o.sub }}</small>
           </li>

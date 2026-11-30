@@ -22,24 +22,24 @@ export async function findPersonByDocument(s, doc) {
 
 export async function searchPeople(s, term) {
   const list = await apiGet(s, `/people?term=${enc(term)}`);
-  return list.slice(0, 20).map((p) => ({ id: p.id, nome: p.nickname || p.name, razao: p.name, documento: p.formatted_document }));
+  return (term ? arr(list).slice(0,20) : arr(list)).map((p) => ({ id: p.id, nome: p.nickname || p.name, razao: p.name, documento: p.formatted_document }));
 }
 
 export async function searchEmployees(s, term) {
   const list = await apiGet(s, `/employees?term=${enc(term)}`);
-  return list.filter((e) => e.active !== false).slice(0, 20).map((e) => ({ id: e.id, nome: e.name, filial: e.corporation_nickname }));
+  return arr(list).filter((e) => e.active !== false).slice(0, term ? 20 : 10000).map((e) => ({ id: e.id, nome: e.name, filial: e.corporation_nickname }));
 }
 
 /* ----------------------------- frota ------------------------------- */
 
 export async function searchVehicles(s, term) {
   const list = await apiGet(s, `/vehicles?term=${enc(term)}&search%5Bonly_actives%5D=true&search%5Bfleet_managed%5D=true`);
-  return list.slice(0, 20).map((v) => ({ id: v.id, placa: v.license_plate, modelo: v.model, hodometro: v.odometer, frota: v.fleet_number }));
+  return (term ? arr(list).slice(0,20) : arr(list)).map((v) => ({ id: v.id, placa: v.license_plate, modelo: v.model, hodometro: v.odometer, frota: v.fleet_number }));
 }
 
 export async function searchSetItems(s, term) {
   const list = await apiGet(s, `/fleet/sets/items/all?term=${enc(term || '')}`);
-  return (term ? list.slice(0, 30) : list).map((i) => ({ id: i.id, nome: i.name_with_set || i.name }));
+  return (term ? arr(list).slice(0,30) : arr(list)).map((i) => ({ id: i.id, nome: i.name_with_set || i.name }));
 }
 
 const OS_STATUS = { pending: 'Pendente', finished: 'Finalizado', delivered: 'Entregue' };
@@ -111,7 +111,7 @@ export async function searchProducts(s, term, kind) {
   const list = arr(await apiGet(s, `/purchase/products?term=${enc(term || '')}`));
   return list
     .filter((p) => !kind || !p.type || p.type === PRODUCT_TYPES[kind])
-    .slice(0, term ? 25 : 2000)
+    .slice(0, term ? 25 : 10000)
     .map((p) => ({
       id: p.id, codigo: p.code, nome: p.name, tipo: p.type_formatted, unidade: p.measurement_unit_name, grupo: p.purchase_group_name || p.group_name,
       ultimoValor: p.last_unitary_value ? Number(p.last_unitary_value) : null, text: p.label_name || `${p.code} - ${p.name}`,
@@ -120,25 +120,25 @@ export async function searchProducts(s, term, kind) {
 
 export async function searchWarehouses(s, term = '') {
   const list = await apiGet(s, `/purchase/warehouses?term=${enc(term)}`);
-  return list.map((w) => ({ id: w.id, nome: w.name, tipo: w.warehouse_type, saldo: w.current_amount_in_warehouse }));
+  return arr(list).map((w) => ({ id: w.id, nome: w.name, tipo: w.warehouse_type, saldo: w.current_amount_in_warehouse }));
 }
 
 export async function searchGroups(s, term = '') {
   const list = await apiGet(s, `/purchase/groups?term=${enc(term)}`);
-  return list.map((g) => ({ id: g.id, nome: g.name, tipo: g.group_type }));
+  return arr(list).map((g) => ({ id: g.id, nome: g.name, tipo: g.group_type }));
 }
 
-let unitsCache = null;
+const unitsCache = new WeakMap();
 export async function listUnits(s) {
-  if (unitsCache) return unitsCache;
+  if (unitsCache.has(s)) return unitsCache.get(s);
   const out = [];
   for (let page = 1; page <= 10; page++) {
     const l = arr(await apiGet(s, `/purchase/measurement_units.json?page=${page}&per=100`));
     out.push(...l);
     if (l.length < 12) break;
   }
-  unitsCache = [...new Map(out.map((u) => [u.id, { id: u.id, nome: u.name, codigo: u.code, xml: u.xml_units || [] }])).values()];
-  return unitsCache;
+  const units = [...new Map(out.map((u) => [u.id, { id: u.id, nome: u.name, codigo: u.code, xml: u.xml_units || [] }])).values()];
+  unitsCache.set(s, units);return units;
 }
 
 export async function matchUnit(s, uCom) {

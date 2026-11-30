@@ -87,48 +87,76 @@ export async function adminCall(method, body, url = conexaoCfg.value.url) {
   return data;
 }
 
-// Catálogos de referência por sessão: pré-aquecimento, resultados imediatos e consulta remota quando necessário.
-const catalogos = new Map();
-const catalogRevision=ref(0);
-const normal = v => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
-const catalogKey = kind => JSON.stringify([conexaoCfg.value.url,sessionId.value,kind]);
-function catalog(kind) {
-  const key=catalogKey(kind);
-  let c=catalogos.get(key);
-  if(!c) {
-    c={ rows: new Map(), terms: new Map(), pending: new Map(), loaded:0 };
-    try {
-      const saved=JSON.parse(sessionStorage.getItem('esl_catalog:'+key)||'null');
-      if(saved && Date.now()-saved.loaded<3600000) {
-        c.loaded=saved.loaded;
-        for(const row of saved.rows) c.rows.set(String(row.id),row);
-      }
-    } catch {}
-    catalogos.set(key,c);
-  }
-  return c;
+// Catálogos isolados por sessão e servidor; busca indexada em memória + IndexedDB.
+const catalogos=new Map(),catalogRevision=ref(0);
+const kinds=['vehicles','products:part','products:service','set-items','groups','warehouses','people','employees','units','filiais'];
+const normal=v=>String(v??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+const scope=()=>JSON.stringify([conexaoCfg.value.url,sessionId.value]);
+function catalog(kind,id=scope()){
+ const k=JSON.stringify([id,kind]);
+ if(!catalogos.has(k))catalogos.set(k,{rows:new Map(),terms:new Map(),pending:new Map(),loaded:0});
+ return catalogos.get(k);
 }
-export function catalogLocal(kind,term='') {
-  catalogRevision.value;
-  const needle=normal(term);
-  return [...catalog(kind).rows.values()].filter(r=>normal([r.nome,r.text,r.codigo,r.grupo].filter(Boolean).join(' ')).includes(needle)).slice(0,100);
+function absorb(c,rows,at=Date.now()){
+ for(const row of rows||[])if(row?.id!=null)c.rows.set(String(row.id),{row,term:normal([row.nome,row.text,row.codigo,row.grupo,row.placa,row.modelo,row.frota,row.documento,row.filial].filter(Boolean).join(' '))});
+ c.loaded=at;catalogRevision.value++;
 }
-async function catalogSearch(kind,term='') {
-  const c=catalog(kind), key=catalogKey(kind), t=normal(term);
-  if(c.terms.has(t) && Date.now()-c.terms.get(t).at<300000) return c.terms.get(t).rows;
-  if(c.pending.has(t)) return c.pending.get(t);
-  const productKind=kind.startsWith('products:')?kind.split(':')[1]:null;
-  const p=call('GET','/api/lookup/'+(productKind?'products':kind)+q({term,kind:productKind})).then(rows=>{
-    for(const row of rows) c.rows.set(String(row.id),row);
-    c.loaded=Date.now(); c.terms.set(t,{at:c.loaded,rows}); catalogRevision.value++;
-    try { sessionStorage.setItem('esl_catalog:'+key,JSON.stringify({loaded:c.loaded,rows:[...c.rows.values()]})); } catch {}
-    return rows;
-  }).finally(()=>c.pending.delete(t));
-  c.pending.set(t,p); return p;
+let dbPromise;
+function database(){
+ if(!globalThis.indexedDB)return Promise.resolve(null);
+ if(!dbPromise)dbPromise=new Promise((resolve,reject)=>{
+  const req=indexedDB.open('esl-catalog-v2',1);
+  req.onupgradeneeded=()=>req.result.createObjectStore('snapshots');
+  req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+ });return dbPromise;
 }
-export async function warmCatalogs() {
-  if(!sessionId.value) return;
-  await Promise.allSettled(['set-items','groups','warehouses','products:part','products:service'].map(k=>catalogSearch(k)));
+async function stored(id,kind,c,write=false){
+ try{
+  const db=await database();if(!db)return;
+  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(id));
+  const key=[...new Uint8Array(hash)].map(n=>n.toString(16).padStart(2,'0')).join('')+':'+kind;
+  await new Promise((resolve,reject)=>{
+   const tx=db.transaction('snapshots',write?'readwrite':'readonly'),store=tx.objectStore('snapshots');
+   if(write)store.put({loaded:c.loaded,rows:[...c.rows.values()].map(x=>x.row)},key);
+   else{const req=store.get(key);req.onsuccess=()=>{const v=req.result;if(v&&Date.now()-v.loaded<86400000&&!c.loaded)absorb(c,v.rows,v.loaded);};}
+   tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
+  });
+ }catch{}
+}
+export function catalogLocal(kind,term=''){
+ catalogRevision.value;if(!sessionId.value)return [];
+ const words=normal(term).split(/\s+/).filter(Boolean),out=[];
+ for(const {row,term:text} of catalog(kind).rows.values()){if(words.every(w=>text.includes(w))){out.push(row);if(out.length>=100)break;}}
+ return out;
+}
+async function catalogSearch(kind,term=''){
+ const id=scope(),c=catalog(kind,id),t=normal(term);
+ if(c.terms.has(t)&&Date.now()-c.terms.get(t).at<300000)return c.terms.get(t).rows;
+ if(c.pending.has(t))return c.pending.get(t);
+ const productKind=kind.startsWith('products:')?kind.split(':')[1]:null;
+ const p=call('GET','/api/lookup/'+(productKind?'products':kind)+q({term,kind:productKind})).then(rows=>{
+  const safe=rows.map(({hodometro,saldo,...row})=>row);
+  absorb(c,safe);c.terms.set(t,{at:Date.now(),rows:safe});void stored(id,kind,c,true);return safe;
+ }).finally(()=>c.pending.delete(t));
+ c.pending.set(t,p);return p;
+}
+export const catalogLookup=catalogSearch;
+let warming=null;
+export async function warmCatalogs(force=false){
+ if(!sessionId.value)return;
+ const id=scope();if(warming?.id===id)return warming.promise;
+ const promise=(async()=>{
+  await Promise.all(kinds.map(k=>stored(id,k,catalog(k,id))));
+  const snap=await call('GET','/api/catalog'+q({refresh:force?'1':''}));if(scope()!==id)return;
+  await Promise.all(Object.entries(snap.catalogs||{}).map(async ([kind,data])=>{
+   if(!Array.isArray(data.rows))return;const c=catalog(kind,id);absorb(c,data.rows,data.updated||Date.now());await stored(id,kind,c,true);
+  }));catalogRevision.value++;
+ })().finally(()=>{if(warming?.id===id)warming=null;});
+ warming={id,promise};return promise;
+}
+export function catalogInfo(){
+ catalogRevision.value;const counts=kinds.map(k=>catalog(k)),total=counts.reduce((s,c)=>s+c.rows.size,0),at=Math.max(0,...counts.map(c=>c.loaded));
+ return total?total+' registros locais · '+new Date(at).toLocaleString('pt-BR')+' · cobertura parcial / busca remota complementar':'Catálogo local ainda não sincronizado';
 }
 export const api = {
   health: () => call('GET', '/api/health'),
