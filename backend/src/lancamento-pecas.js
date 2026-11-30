@@ -363,7 +363,8 @@ export async function lancarPecas(s, payload, { commit, loteId = null }) {
       const movs = await storageInvoiceMovements(s, invoiceId);
       const pool = [...movs];
       for (const it of itens) {
-        const i = pool.findIndex(m => String(m.produtoId) === String(it.produto.id) &&
+        const codigo = norm(String(it.produto.text || '').split(' - ')[0]);
+        const i = pool.findIndex(m => (m.produtoId != null ? String(m.produtoId) === String(it.produto.id) : !!codigo && norm(m.codigo) === codigo) &&
           Math.abs(m.quantidade - Number(it.quantidade)) < 0.001 &&
           Math.abs(m.valorUnitario - Number(it.valorUnitario)) < 0.01 &&
           norm(m.local) === norm(almoxarifado.nome) && !!String(m.local || '').trim());
@@ -373,7 +374,7 @@ export async function lancarPecas(s, payload, { commit, loteId = null }) {
         itensRes(it).entrada = { ok: true, msg: 'Entrada existente conferida; não repetida.' };
       }
       vGrav = movs.reduce((a, m) => a + m.total, 0);
-      if (pool.length || Math.abs(vGrav - vEsp) > 0.05) throw Object.assign(new Error('Entrada existente diverge do XML; nenhuma alteração realizada.'), { etapa: 'Conferência da entrada existente' });
+      if (pool.length || !Number.isFinite(vGrav) || Math.abs(vGrav - vEsp) > 0.05) throw Object.assign(new Error('Entrada existente diverge do XML; nenhuma alteração realizada.'), { etapa: 'Conferência da entrada existente' });
       p('Entrada no estoque', true, 'Entrada existente conferida e preservada; seguindo somente para OS e baixa.');
     } else {
     // 2) Cadastro das peças novas
