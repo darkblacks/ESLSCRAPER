@@ -1,0 +1,33 @@
+name: Validar ESL Scraper
+on:
+  pull_request:
+  push:
+    branches: [bancada-operacional-v2]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    env:
+      ALLOW_COMMIT: 'false'
+      ESL_BASE: http://127.0.0.1:9
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+        working-directory: frontend
+      - run: node --test test/*.test.js
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - run: npm ci --ignore-scripts
+        working-directory: backend
+      - run: npm test
+        working-directory: backend
+      - run: npx playwright install --with-deps chromium
+        working-directory: backend
+      - run: node test/workbench.browser.js
+        working-directory: backend

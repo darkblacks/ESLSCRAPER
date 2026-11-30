@@ -1,0 +1,293 @@
+<script setup>
+import { reactive, ref, computed, onMounted, onBeforeUnmount } from 'vue';
+import { api, catalogLocal, warmCatalogs, catalogInfo, catalogLookup } from '../api.js';
+import SearchPick from './SearchPick.vue';
+import BuscaXmlChave from './BuscaXmlChave.vue';
+import TelaAoVivo from './TelaAoVivo.vue';
+import TelasEsl from './TelasEsl.vue';
+import { ls, save } from './useLote.js';
+import { copy, plate, money, defaults, createGroup, detectXml, hydrate, effectiveVehicle, effectiveOs, setting, dest, value, editable, issues, build, reconcile } from './group-model.js';
+const props=defineProps({commitEnabled:Boolean});
+const confirm = message => window.confirm(message);
+const groups=reactive(Array.from({length:4},(_,i)=>createGroup(i+1)));
+const prefs=reactive({pecas:{...defaults.pecas,...ls('lote_pec_padroes',{})},servicos:{...defaults.servicos,...ls('lote_srv_padroes',{})}});
+const settings=ref(null), editor=ref(null), live=ref(null), sync=ref(false), globalError=ref('');
+const units=ref([]), filiais=ref([]), jobs=ref([]);
+let seq=0,timer,catalogTimer,polling=false,stopped=false;
+const active=g=>g.sending||!!(g.job&&!g.job.fim);
+const refId=()=>globalThis.crypto?.randomUUID?.()||'nf-'+Date.now()+'-'+(++seq);
+const map=(k,r)=>({id:r.id,text:k==='vehicles'?r.placa:r.text||r.nome,placa:r.placa,sub:[r.modelo,r.codigo,r.grupo,r.documento,r.frota].filter(Boolean).join(' · ')});
+const local=(k,t)=>catalogLocal(k,t).map(r=>map(k,r));
+const search=(k,t)=>catalogLookup(k,t).then(rows=>rows.map(r=>map(k,r)));
+const types=[['corrective','Corretiva'],['preventive','Preventiva'],['preparation','Preparação'],['damage','Avaria'],['reform','Reforma'],['help','Socorro']];
+const statuses=[['fixed','Consertou / completou'],['cleaned','Lavou / limpou'],['regulated','Regulou / reparou'],['changed','Trocou'],['verified','Verificou']];
+const payments=['A PRAZO','CARTAO CREDITO','A VISTA'];
+const count=computed(()=>groups.reduce((s,g)=>s+g.notas.length,0));
+const running=computed(()=>jobs.value.filter(j=>!j.fim&&j.estado==='executando').length);
+const ready=(g,n)=>editable(n)&&!issues(g,n,prefs).length;
+const pending=g=>g.notas.filter(n=>n.estado!=='lançada'&&!ready(g,n)).length;
+const remaining=g=>g.notas.filter(n=>n.estado!=='lançada');
+const canSend=g=>!active(g)&&!g.loading&&remaining(g).length>0&&remaining(g).every(n=>ready(g,n));
+const osRef=o=>({id:o.id,text:'OS '+o.numero,placa:o.placa});
+async function loadOs(target,v){
+ target.os=null;target.osOptions=[];
+ const token=(target.osReq||0)+1;target.osReq=token;
+ if(!v?.placa)return;
+ try { const rows=await api.serviceOrders(v.placa,'pending');if(target.osReq!==token)return;target.osOptions=rows.filter(o=>plate(o.placa)===plate(v.placa)).map(osRef);if(target.osOptions.length===1)target.os=target.osOptions[0]; }
+ catch(e){if(target.osReq===token)target.osError=e.message;}
+}
+function groupVehicle(g,v){g.veiculo=v;g.osError='';g.km='';loadOs(g,v);}
+async function preview(g,n,tipo){
+ if(active(g)||n.estado==='lendo'&&n.p)return;
+ n.tipo=tipo;n.estado='lendo';n.erro='';n.duplicadoLocal=false;delete n.p;delete n.doc;
+ try{
+  const p=await (tipo==='pecas'?api.xmlPecasPreview:api.xmlServicosPreview)({name:n.arquivo,content:n.xml});
+  if(!p.ok)throw Error(p.error||'Não foi possível interpretar o XML.');
+  hydrate(n,tipo,p);
+  const key=p.duplicidade?.docKey;
+  if(key&&groups.some(gr=>gr.notas.some(other=>other!==n&&other.p?.duplicidade?.docKey===key&&other.estado!=='lançada'))){n.estado='bloqueada';n.erro='XML duplicado na bancada.';n.duplicadoLocal=true;}
+ }catch(e){n.estado='erro';n.erro=e.message;}
+}
+async function add(g,files){
+ if(active(g)||g.loading)return;
+ const batch=[...files].filter(f=>/\.xml$/i.test(f.name));
+ if(!batch.length){g.error='Selecione arquivos XML.';return;}
+ g.loading=true;g.error='';
+ try{
+  for(const f of batch){
+   const n=reactive({ref:refId(),arquivo:f.name,estado:'lendo',xml:'',erro:''});
+   g.notas.push(n);
+   try{
+    n.xml=await f.text();
+    const tipo=detectXml(new DOMParser().parseFromString(n.xml,'application/xml'));
+    if(tipo==='ambiguous'){n.estado='tipo';continue;}
+    await preview(g,n,tipo);
+   }catch(e){n.estado='erro';n.erro=e.message;}
+  }
+ }finally{g.loading=false;}
+}
+function openEditor(g,n){
+ if(active(g)||!n.p)return;
+ editor.value={g,original:n,draft:copy(n),osOptions:[],osError:'',osReq:0};
+ const e=editor.value;
+ const v=effectiveVehicle(g,e.draft);
+ e.osOptions=(n.p.osSugeridas||[]).filter(o=>o.status==='pending'&&(!v||plate(o.placa)===plate(v.placa))).map(osRef);
+ if(g.osOptions.length&&v&&plate(g.veiculo?.placa)===plate(v.placa))e.osOptions=g.osOptions;
+ const selected=effectiveOs(g,e.draft);if(selected&&!e.osOptions.some(o=>String(o.id)===String(selected.id)))e.osOptions.push(selected);
+ if(v?.placa) { const token=++e.osReq;api.serviceOrders(v.placa,'pending').then(rows=>{if(e.osReq===token)e.osOptions=rows.filter(o=>plate(o.placa)===plate(v.placa)).map(osRef);}).catch(err=>{if(e.osReq===token)e.osError=err.message;}); }
+}
+async function editVehicle(e,v){
+ e.draft.override.veiculo=v;e.draft.override.os=null;e.draft.override.km='';e.draft.kmCorrecao=null;e.draft.kmConfirmado=false;e.osOptions=[];
+ const token=++e.osReq;
+ if(!v?.placa)return;
+ try{const rows=await api.serviceOrders(v.placa,'pending');if(e.osReq!==token)return;e.osOptions=rows.filter(o=>plate(o.placa)===plate(v.placa)).map(osRef);if(e.osOptions.length===1)e.draft.override.os=e.osOptions[0];}
+ catch(err){if(e.osReq===token)e.osError=err.message;}
+}
+function saveEditor(){
+ const e=editor.value;if(!e)return;
+ if(active(e.g)){editor.value=null;return;}
+ Object.assign(e.original,copy(e.draft));editor.value=null;
+}
+function move(g,i,d){if(active(g)||i+d<0||i+d>=g.notas.length)return;[g.notas[i],g.notas[i+d]]=[g.notas[i+d],g.notas[i]];}
+function remove(g,n){if(!active(g))g.notas=g.notas.filter(x=>x!==n);}
+function recover(g,n,kind){
+ if(n.duplicadoLocal||active(g))return;
+ openEditor(g,n);if(editor.value){editor.value.draft.override[kind]=true;editor.value.draft.estado='conferir';editor.value.draft.erro='';}
+}
+async function launch(g){
+ if(!canSend(g)||!props.commitEnabled)return;
+ if(!confirm('Lançar '+remaining(g).length+' documento(s) do Grupo '+g.id+' no ESL?'))return;
+ g.sending=true;g.error='';
+ try{const notas=remaining(g).map(n=>build(g,n,prefs,units.value));reconcile(g,await api.loteStart('misto',notas,'Grupo '+g.id));}
+ catch(e){g.error=e.message;}finally{g.sending=false;}
+}
+async function cancel(g){if(confirm('Cancelar após a operação atual?'))try{await api.loteCancel(g.job.id);await poll();}catch(e){g.error=e.message;}}
+async function poll(){
+ if(polling||stopped)return;polling=true;
+ try{
+  jobs.value=await api.lotes();
+  for(const g of groups){
+   if(!g.job||g.job.fim)continue;
+   const j=jobs.value.find(j=>j.id===g.job.id);
+   if(j)reconcile(g,j);else g.error='Grupo não encontrado no servidor. Consulte o histórico antes de reenviar.';
+  }
+  if(live.value&&!live.value.fim)live.value=await api.loteStatus(live.value.id);
+  globalError.value='';
+ }catch(e){globalError.value='Monitoramento: '+e.message;}finally{polling=false;}
+}
+async function showLive(j){try{live.value=await api.loteStatus(j.id);}catch(e){globalError.value=e.message;}}
+async function refresh(force=false){
+ if(sync.value)return;sync.value=true;
+ try{await warmCatalogs(force);units.value=await api.units();filiais.value=await api.filiais();}
+ catch(e){globalError.value='Catálogo: '+e.message;}finally{sync.value=false;}
+}
+function saveSettings(){Object.assign(prefs,copy(settings.value));save('lote_pec_padroes',prefs.pecas);save('lote_srv_padroes',prefs.servicos);settings.value=null;}
+onMounted(()=>{refresh();poll();timer=setInterval(poll,2200);catalogTimer=setInterval(()=>refresh(),10*60000);});
+onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTimer);});
+</script>
+
+<template>
+ <section class="workbench">
+  <header class="bench-header">
+   <div><h2>Lançamentos</h2><p class="muted">Importar · Conferir · Lançar</p></div>
+   <div class="bench-tools"><span>{{ running }}/4 workers · {{ count }} documentos</span><button type="button" class="ghost" :disabled="sync" @click="refresh(true)">{{ sync?'Sincronizando…':'Sincronizar catálogo' }}</button><button type="button" class="ghost" @click="settings=copy(prefs)">⚙ Configurações</button></div>
+  </header>
+  <p class="catalog-state muted">{{ catalogInfo() }} · OS e estoque consultados ao vivo</p>
+  <p v-if="globalError" class="msg" role="alert">{{ globalError }}</p>
+  <div class="bench-grid">
+   <article v-for="g in groups" :key="g.id" class="work-group">
+    <header class="group-head"><h3>Grupo 0{{ g.id }}</h3><span class="badge" :class="active(g)?'ready':'ok'">{{ g.job&&!g.job.fim ? (g.job.worker?'Worker '+g.job.worker+' · '+g.job.estado:g.job.estado):'Disponível' }}</span></header>
+    <fieldset class="group-fields" :disabled="active(g)" :class="{locked:active(g)}">
+     <label>Veículo<SearchPick :model-value="g.veiculo" @update:model-value="v=>groupVehicle(g,v)" :local-search="t=>local('vehicles',t)" :search="t=>search('vehicles',t)" placeholder="Placa ou frota" /><button v-if="g.veiculo" type="button" class="text-btn" @click="groupVehicle(g,null)">Limpar</button></label>
+     <label>OS <span class="muted">(opcional)</span><select v-model="g.os"><option :value="null">Automática pela placa</option><option v-for="o in g.osOptions" :key="o.id" :value="o">{{ o.text }}</option></select></label>
+     <label>Conjunto / item padrão<SearchPick v-model="g.setItem" :local-search="t=>local('set-items',t)" :search="t=>search('set-items',t)" placeholder="Classificação" /><button v-if="g.setItem" type="button" class="text-btn" @click="g.setItem=null">Limpar</button></label>
+     <label>Hodômetro <span class="muted">(opcional)</span><input v-model.trim="g.km" inputmode="numeric" placeholder="Não informado" /></label>
+    </fieldset>
+    <p v-if="g.osError" class="msg">{{ g.osError }}</p>
+    <label class="upload-mini" :class="{locked:active(g)||g.loading}" @dragover.prevent @drop.prevent="add(g,$event.dataTransfer.files)">
+     <input type="file" hidden accept=".xml" multiple :disabled="active(g)||g.loading" @change="add(g,$event.target.files);$event.target.value=''" />
+     <b>{{ g.loading?'Lendo XMLs…':'＋ Arraste XMLs ou selecione arquivos' }}</b><small>Peças e serviços no mesmo grupo</small>
+    </label>
+    <details v-if="!active(g)"><summary class="muted small">Buscar XML pela chave de acesso</summary><BuscaXmlChave @files="f=>add(g,f)" /></details>
+    <div class="notes-list">
+     <p v-if="!g.notas.length" class="empty-notes muted">Nenhum documento importado</p>
+     <article v-for="(n,i) in g.notas" :key="n.ref" class="note-card">
+      <div class="note-top"><span class="note-type">{{ n.tipo==='pecas'?'NF-e':n.tipo==='servicos'?'NFS-e':'XML' }}</span><b>{{ n.doc?.numero||n.arquivo }}</b><strong>{{ n.doc?money(value(n)):'' }}</strong></div>
+      <div v-if="n.doc" class="note-sub">{{ n.fornecedor?.text||n.doc.emitente?.nome||n.doc.prestador?.nome }} · {{ n.itens?.length||n.doc.itens?.length||1 }} item(ns) · {{ n.p?.date||n.doc.date }}</div>
+      <div v-if="n.estado==='tipo'" class="note-actions"><span>NF-e com ISSQN: classificar como</span><button @click="preview(g,n,'pecas')">Peças</button><button @click="preview(g,n,'servicos')">Serviço</button></div>
+      <div v-else class="note-actions">
+       <span class="badge" :class="ready(g,n)||n.estado==='lançada'?'ok':n.estado==='erro'||n.estado==='bloqueada'?'err':'warn'">{{ n.estado==='lançada'?'Lançada':ready(g,n)?'Pronta':n.estado==='conferir'?'Conferir':n.estado }}</span>
+       <span v-if="n.doc" class="muted small">{{ dest(g,n,prefs)==='estoque'?'Estoque':effectiveOs(g,n)?.text||effectiveVehicle(g,n)?.placa||'Sem veículo' }}</span>
+       <span class="spacer"/>
+       <button v-if="n.p&&!active(g)&&n.estado!=='lançada'" class="ghost small" @click="openEditor(g,n)">Editar</button>
+       <button v-if="!active(g)&&n.estado!=='lançada'" class="ghost small" :disabled="i===0" @click="move(g,i,-1)" aria-label="Subir nota">↑</button>
+       <button v-if="!active(g)&&n.estado!=='lançada'" class="ghost small" :disabled="i===g.notas.length-1" @click="move(g,i,1)" aria-label="Descer nota">↓</button>
+       <button v-if="!active(g)" class="ghost small" @click="remove(g,n)" aria-label="Remover nota">×</button>
+      </div>
+      <small v-if="n.erro" class="msg block">{{ n.erro }}</small>
+      <small v-if="n.p&&editable(n)&&issues(g,n,prefs).length" class="warnc block">{{ issues(g,n,prefs).join(' · ') }}</small>
+      <button v-if="n.estado==='bloqueada'&&n.p?.duplicidade?.refazivel&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'refazer')">Refazer como Pedido</button>
+      <button v-if="n.estado==='bloqueada'&&n.p?.duplicidade?.corrigivel&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'corrigir')">Corrigir pedido</button>
+      <button v-if="n.p&&n.tipo==='pecas'&&n.estado==='conferir'&&!active(g)" class="ghost small" @click="confirm('Reinterpretar a NF-e como serviço? As edições desta nota serão substituídas.')&&preview(g,n,'servicos')">Tratar como serviço</button>
+      <button v-if="!n.p&&n.estado==='erro'&&n.tipo&&!active(g)" class="ghost small" @click="preview(g,n,n.tipo)">Tentar leitura novamente</button>
+     </article>
+    </div>
+    <p v-if="g.error" class="msg" role="alert">{{ g.error }}</p>
+    <div v-if="g.job" class="group-progress">
+     <progress :value="g.job.feitos" :max="g.job.total||1"/><small>{{ g.job.feitos }}/{{ g.job.total }} · {{ g.job.estado }} {{ g.job.pausado||'' }}</small>
+     <button class="ghost small" @click="showLive(g.job)">Tela / resultado</button><button v-if="active(g)" class="ghost small" @click="cancel(g)">Cancelar</button>
+    </div>
+    <footer class="group-footer"><div><b>{{ money(g.notas.reduce((s,n)=>s+value(n),0)) }}</b><small>{{ g.notas.length }} notas · {{ pending(g) }} pendência(s)</small></div><button :disabled="!canSend(g)||!commitEnabled" @click="launch(g)">{{ active(g)?'Em processamento':'Lançar grupo '+g.id }}</button></footer>
+   </article>
+  </div>
+  <details v-if="jobs.length" class="past-jobs"><summary>Execuções desta sessão ({{ jobs.length }})</summary><div v-for="j in jobs" :key="j.id" class="row"><b>{{ j.nome||j.loteId }}</b><span>{{ j.estado }} · {{ j.feitos }}/{{ j.total }}</span><button class="ghost" @click="showLive(j)">Ver resultado</button><button v-if="!j.fim" class="ghost" @click="cancel({job:j})">Cancelar</button></div></details>
+  <Teleport to="body">
+   <div v-if="editor" class="bench-overlay" @click.self="editor=null">
+    <section class="bench-dialog" role="dialog" aria-modal="true" aria-label="Editar nota fiscal">
+     <header><div><h2>Editar {{ editor.draft.tipo==='pecas'?'NF-e':'NFS-e' }} {{ editor.draft.doc.numero }}</h2><p class="muted">{{ editor.draft.doc.emitente?.nome||editor.draft.doc.prestador?.nome }} · {{ money(value(editor.draft)) }}</p></div><button class="ghost" @click="editor=null" aria-label="Fechar">×</button></header>
+     <div class="dialog-body">
+      <div class="invoice-meta"><span>Série: {{ editor.draft.doc.serie||'—' }}</span><span>Emissão: {{ editor.draft.p.date||editor.draft.doc.date }}</span><span>CNPJ: {{ editor.draft.doc.emitente?.cnpj||editor.draft.doc.prestador?.cnpj }}</span><span>Chave: {{ editor.draft.doc.chave||'—' }}</span></div>
+      <h3>Conferência</h3>
+      <div class="edit-grid">
+       <label>Fornecedor no ESL<SearchPick v-model="editor.draft.fornecedor" :search="t=>search('people',t)" :local-search="t=>local('people',t)" /></label>
+       <label>Veículo<SearchPick :model-value="effectiveVehicle(editor.g,editor.draft)" @update:model-value="v=>editVehicle(editor,v)" :search="t=>search('vehicles',t)" :local-search="t=>local('vehicles',t)" /></label>
+       <label>OS<select :value="effectiveOs(editor.g,editor.draft)?.id||''" @change="editor.draft.override.os=editor.osOptions.find(o=>String(o.id)===$event.target.value)||null"><option value="">Automática pela placa</option><option v-for="o in editor.osOptions" :key="o.id" :value="o.id">{{ o.text }}</option></select></label>
+       <label>Hodômetro (opcional)<input :value="editor.draft.override.km??(editor.draft.kmCorrecao?editor.draft.km:editor.g.km)" inputmode="numeric" @input="editor.draft.override.km=$event.target.value;editor.draft.kmConfirmado=false" placeholder="Não informado" /></label>
+      </div>
+      <p v-if="editor.osError" class="msg">{{ editor.osError }}</p>
+      <div v-if="editor.draft.kmCorrecao" class="note-card"><p class="warnc">{{ editor.draft.kmCorrecao.mensagem }}</p><button v-if="editor.draft.kmCorrecao.sugestao!=null" class="ghost" @click="editor.draft.override.km=String(editor.draft.kmCorrecao.sugestao);editor.draft.kmConfirmado=false">Usar sugestão {{ editor.draft.kmCorrecao.sugestao }} km</button><label class="inline"><input type="checkbox" v-model="editor.draft.kmConfirmado" /> Confirmo a leitura real na data da OS</label></div>
+      <h3>{{ editor.draft.tipo==='pecas'?'Peças da NF':'Serviço do catálogo' }}</h3>
+      <template v-if="editor.draft.tipo==='pecas'">
+       <article v-for="it in editor.draft.itens" :key="it.nItem" class="edit-item">
+        <div class="note-top"><b>{{ it.nItem }}. {{ it.descricao }}</b><strong>{{ money(it.valorTotal) }}</strong></div>
+        <small class="muted">Código {{ it.cProd }} · {{ it.quantidade }} {{ it.unidade }} × {{ money(it.valorUnitario) }}</small>
+        <div class="edit-grid">
+         <label>Ação<select v-model="it.acao"><option value="">Conferir</option><option value="existente">Produto existente</option><option value="cadastrar">Cadastrar nova peça</option></select></label>
+         <label v-if="it.acao==='existente'">Produto / peça<SearchPick v-model="it.produto" :options="it.sugestoes||[]" :search="t=>search('products:part',t)" :local-search="t=>local('products:part',t)" /></label>
+         <template v-if="it.acao==='cadastrar'">
+          <label>Código<input v-model="it.novo.code"/></label><label>Nome<input v-model="it.novo.name"/></label>
+          <label>Unidade<select v-model="it.novo.unitId"><option :value="null">Selecionar</option><option v-for="u in units" :key="u.id" :value="u.id">{{ u.nome }}</option></select></label>
+          <label>Conjunto / item<SearchPick v-model="it.setItem" :options="it.classificacao?.set?.options||[]" :search="t=>search('set-items',t)" :local-search="t=>local('set-items',t)" :placeholder="editor.g.setItem?.text||prefs.pecas.setItem?.text||'Selecionar classificação'" /></label>
+          <label>Grupo<SearchPick v-model="it.group" :options="it.classificacao?.group?.options||[]" :search="t=>search('groups',t)" :local-search="t=>local('groups',t)" :placeholder="prefs.pecas.grupo?.text||'Selecionar grupo'" /></label>
+         </template>
+        </div>
+       </article>
+      </template>
+      <template v-else>
+       <p v-for="it in editor.draft.doc.itens||[]" :key="it.nItem" class="small">{{ it.codigo }} · {{ it.descricao }} · {{ it.quantidade }} × {{ money(it.valorUnitario) }}</p>
+       <div class="edit-grid">
+        <label>Serviço<SearchPick v-model="editor.draft.servico.produto" :options="editor.draft.p.classificacao?.service?.options||[]" :search="t=>search('products:service',t)" :local-search="t=>local('products:service',t)" :placeholder="prefs.servicos.produto?.text||'Selecionar serviço'" /></label>
+        <label>Conjunto / item<SearchPick v-model="editor.draft.servico.setItem" :options="editor.draft.p.classificacao?.set?.options||[]" :search="t=>search('set-items',t)" :local-search="t=>local('set-items',t)" :placeholder="editor.g.setItem?.text||prefs.servicos.setItem?.text||'Selecionar classificação'" /></label>
+        <label>Valor do serviço<input type="number" step="0.01" v-model.number="editor.draft.servico.valor"/></label>
+        <label>Status<select v-model="editor.draft.servico.status"><option :value="null">Padrão</option><option v-for="[v,t] in statuses" :key="v" :value="v">{{ t }}</option></select></label>
+       </div>
+      </template>
+      <details class="advanced"><summary>Configurações individuais da NF</summary>
+       <div class="edit-grid">
+        <template v-if="editor.draft.tipo==='pecas'">
+         <label>Tipo de entrada<select :value="setting(editor.g,editor.draft,prefs,'tipoNf')" @change="editor.draft.override.tipoNf=$event.target.value"><option value="pedido">Pedido</option><option value="avulsa">Avulsa</option></select></label>
+         <label>Destino<select :value="dest(editor.g,editor.draft,prefs)" @change="editor.draft.override.destino=$event.target.value"><option value="os">Entrada + OS + baixa</option><option value="estoque">Somente estoque</option></select></label>
+         <label>Condição de pagamento<select v-model="editor.draft.override.condicao"><option :value="undefined">Automática / padrão</option><option v-for="c in payments" :key="c">{{ c }}</option></select></label>
+         <label>Filial da NF<select :value="editor.draft.override.filial||editor.draft.p.filial||prefs.pecas.filial" @change="editor.draft.override.filial=$event.target.value"><option value="">Padrão</option><option v-for="f in filiais" :key="f.id" :value="f.nome">{{ f.nome }}</option></select></label>
+        </template>
+        <label>Tipo de manutenção<select :value="setting(editor.g,editor.draft,prefs,'tipo')" @change="editor.draft.override.tipo=$event.target.value"><option v-for="[v,t] in types" :key="v" :value="v">{{ t }}</option></select></label>
+        <label>Comentário<textarea v-model="editor.draft.override.comentario" rows="2"/></label>
+       </div>
+      </details>
+      <p v-if="issues(editor.g,editor.draft,prefs).length" class="warnc">Pendências: {{ issues(editor.g,editor.draft,prefs).join(' · ') }}</p>
+     </div>
+     <footer><button class="ghost" @click="editor=null">Cancelar</button><button @click="saveEditor">Salvar alterações</button></footer>
+    </section>
+   </div>
+   <div v-if="settings" class="bench-overlay" @click.self="settings=null">
+    <section class="bench-dialog" role="dialog" aria-modal="true" aria-label="Configurações padrão">
+     <header><h2>Configurações padrão</h2><button class="ghost" @click="settings=null">×</button></header>
+     <div class="dialog-body">
+      <h3>Peças</h3><div class="edit-grid">
+       <label>Destino<select v-model="settings.pecas.destino"><option value="os">Entrada + OS + baixa</option><option value="estoque">Somente estoque</option></select></label>
+       <label>Tipo de entrada<select v-model="settings.pecas.tipoNf"><option value="pedido">Pedido</option><option value="avulsa">Avulsa</option></select></label>
+       <label>Pagamento<select v-model="settings.pecas.condicao"><option value="auto">Automático XML</option><option v-for="c in payments" :key="c">{{c}}</option></select></label>
+       <label>Filial NF<select v-model="settings.pecas.filial"><option value="">Selecione</option><option v-for="f in filiais" :key="f.id" :value="f.nome">{{f.nome}}</option></select></label>
+       <label>Almoxarifado<SearchPick v-model="settings.pecas.almoxarifado" :search="t=>search('warehouses',t)" :local-search="t=>local('warehouses',t)"/></label>
+       <label>Solicitante baixa<SearchPick v-model="settings.pecas.solicitante" :search="t=>search('employees',t)" :local-search="t=>local('employees',t)"/></label>
+       <label>Conjunto / item<SearchPick v-model="settings.pecas.setItem" :search="t=>search('set-items',t)" :local-search="t=>local('set-items',t)"/></label>
+       <label>Grupo de peças<SearchPick v-model="settings.pecas.grupo" :search="t=>search('groups',t)" :local-search="t=>local('groups',t)"/></label>
+       <label>Correspondência duvidosa<select v-model="settings.pecas.duvida"><option value="conferir">Conferir</option><option value="cadastrar">Cadastrar como nova</option></select></label>
+       <label>Oficina<select v-model="settings.pecas.oficina"><option value="outsourced">Terceirizada</option><option value="own">Própria</option></select></label>
+       <label>Filial da OS<select v-model="settings.pecas.filialOs"><option :value="null">Selecionar</option><option v-for="f in filiais" :key="f.id" :value="{id:f.id,text:f.nome}">{{f.nome}}</option></select></label>
+       <label>Responsável recepção<input v-model="settings.pecas.responsavel"/></label>
+       <label>Manutenção<select v-model="settings.pecas.tipo"><option v-for="[v,t] in types" :key="v" :value="v">{{t}}</option></select></label>
+       <label>Comentário OS<input v-model="settings.pecas.comentarioOs"/></label>
+       <label class="inline"><input type="checkbox" v-model="settings.pecas.criarOs"/> Criar OS se necessário</label>
+      </div>
+      <h3>Serviços</h3><div class="edit-grid">
+       <label>Conjunto / item<SearchPick v-model="settings.servicos.setItem" :search="t=>search('set-items',t)" :local-search="t=>local('set-items',t)"/></label>
+       <label>Serviço padrão<SearchPick v-model="settings.servicos.produto" :search="t=>search('products:service',t)" :local-search="t=>local('products:service',t)"/></label>
+       <label>Status<select v-model="settings.servicos.status"><option v-for="[v,t] in statuses" :key="v" :value="v">{{t}}</option></select></label>
+       <label>Filial OS<select v-model="settings.servicos.filial"><option :value="null">Selecionar</option><option v-for="f in filiais" :key="f.id" :value="{id:f.id,text:f.nome}">{{f.nome}}</option></select></label>
+       <label>Responsável recepção<input v-model="settings.servicos.responsavel"/></label>
+       <label>Manutenção<select v-model="settings.servicos.tipo"><option v-for="[v,t] in types" :key="v" :value="v">{{t}}</option></select></label>
+       <label>Comentário<input v-model="settings.servicos.comentario"/></label>
+       <label class="inline"><input type="checkbox" v-model="settings.servicos.criarOs"/> Criar OS se necessário</label>
+      </div>
+     </div>
+     <footer><button class="ghost" @click="settings=null">Cancelar</button><button @click="saveSettings">Salvar padrões</button></footer>
+    </section>
+   </div>
+   <div v-if="live" class="bench-overlay" @click.self="live=null"><section class="bench-dialog" role="dialog" aria-modal="true" aria-label="Execução do grupo"><header><h2>{{ live.nome||live.loteId }}</h2><button class="ghost" @click="live=null">×</button></header><div class="dialog-body"><TelaAoVivo :job="live"/><article v-for="r in live.resultados" :key="r.ref" class="note-card"><b>{{ live.documentos?.find(d=>d.ref===r.ref)?.numero||r.ref }} · {{ r.status }}</b><p v-if="r.error" class="msg">{{ r.error }}</p><TelasEsl v-if="r.qtdTelas" :job-id="live.id" :nref="r.ref" :qtd="r.qtdTelas" /></article><img v-if="live.fim&&live.ultimaTela" :src="'data:image/jpeg;base64,'+live.ultimaTela.img" style="max-width:100%"/></div><footer><button class="ghost" @click="live=null">Fechar</button></footer></section></div>
+  </Teleport>
+ </section>
+</template>
+<style>
+.workbench{display:grid;gap:12px}.bench-header,.group-head,.group-footer,.note-top,.bench-dialog>header,.bench-dialog>footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.bench-header h2,.group-head h3,.bench-dialog h2{margin:0}.bench-header p,.catalog-state{margin:3px 0}.bench-tools,.note-actions,.group-progress{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.bench-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.work-group{min-width:0;display:flex;flex-direction:column;gap:12px;background:#111722;border:1px solid #2a3546;border-radius:10px;padding:15px}
+.group-fields{border:0;margin:0;padding:0;min-width:0}.group-fields,.edit-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.group-fields label,.edit-grid label{min-width:0;display:grid;gap:5px}.edit-grid .inline{display:flex}.group-fields input,.group-fields select,.edit-grid input,.edit-grid select{width:100%}
+.upload-mini{display:grid;place-items:center;gap:4px;border:1px dashed #536478;border-radius:7px;padding:16px;cursor:pointer;background:#151e2b}.upload-mini:hover{background:#202c3d}.locked{pointer-events:none;opacity:.65}
+.notes-list{display:grid;gap:7px;flex:1;align-content:start;min-height:64px}.empty-notes{text-align:center;padding:16px;margin:0}
+.note-card,.edit-item{border:1px solid #2c3747;border-radius:7px;padding:10px;background:#151e2b;display:grid;gap:7px;min-width:0}.note-top{justify-content:flex-start;flex-wrap:wrap}.note-top strong{margin-left:auto}.note-type{font-size:11px;background:#253a55;color:#b5d1ff;padding:3px 6px;border-radius:4px}.note-sub{font-size:12px;color:#a9b7c8;overflow-wrap:anywhere}
+.group-footer{border-top:1px solid #2a3546;padding-top:12px;margin-top:auto}.group-footer small{display:block;color:#a9b7c8}.group-progress progress{width:100%;accent-color:#528de4}.text-btn{border:0;background:none!important;box-shadow:none!important;padding:0!important;color:#a8c5f8!important;font-size:11px;text-align:left}
+.bench-overlay{position:fixed;inset:0;background:#000b;display:grid;place-items:center;padding:18px;z-index:100}.bench-dialog{width:min(940px,100%);max-height:92vh;background:#131b27;border:1px solid #35445a;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;color:#edf2f9}
+.bench-dialog>header,.bench-dialog>footer{padding:16px 20px;background:#172130}.bench-dialog>footer{justify-content:flex-end;border-top:1px solid #35445a}.dialog-body{padding:18px 20px;overflow:auto;display:grid;gap:12px}.dialog-body h3{margin:5px 0}.invoice-meta{display:flex;flex-wrap:wrap;gap:10px;color:#aab9ce;font-size:12px;overflow-wrap:anywhere}.advanced summary,.past-jobs summary{cursor:pointer;padding:8px 0}.pick-pop.solto{z-index:150!important}.workbench button,.bench-dialog button{box-shadow:none;background:#2c65b4;border-radius:6px;transition:none}.workbench button.ghost,.bench-dialog button.ghost,.workbench .pick-value,.bench-dialog .pick-value{background:#1a2636;border:1px solid #39495f;color:#d8e3f3}.workbench button:hover,.bench-dialog button:hover{transform:none;box-shadow:none}
+@media(max-width:950px){.bench-grid{grid-template-columns:1fr}.bench-header{flex-wrap:wrap}}@media(max-width:500px){.group-fields,.edit-grid{grid-template-columns:1fr}.bench-overlay{padding:5px}.bench-tools{font-size:12px}}
+</style>

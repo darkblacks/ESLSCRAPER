@@ -30,8 +30,10 @@ async function resolveOs(s, os) {
   if (!os.criarSeNaoHouver) return { erro: `Placa ${placa} não tem OS aberta.` };
   const v = (await searchVehicles(s, placa)).find((x) => String(x.placa).toUpperCase() === placa);
   if (!v) return { erro: `Veículo ${placa} não encontrado na frota do ESL.` };
-  const km = kmInteiro(os.nova?.odometer ?? v.hodometro);
-  if (km === null) return { erro: 'Informe o hodômetro real da nova OS para ' + placa + '.' };
+  const rawKm = os.nova?.odometer;
+  const km = kmInteiro(rawKm);
+  if (rawKm != null && String(rawKm).trim() && km === null) return { erro: 'Hodômetro inválido para ' + placa + '.' };
+  // Vazio: deixa o formulário ESL preencher ou exigir o valor.
   return {
     os: { ...os.nova, modo: 'nova', vehicleId: v.id, vehicleText: v.placa, placa: v.placa, odometer: km, confirmarMesmoVeiculo: false },
     info: `nova OS para ${placa}`,

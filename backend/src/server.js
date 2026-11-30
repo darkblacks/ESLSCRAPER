@@ -8,6 +8,7 @@ import {
 } from './esl.js';
 import { previewXmls, lancarOS, historico } from './manutencao.js';
 import * as LK from './lookups.js';
+import { getCatalog } from './catalog.js';
 import * as LEDGER from './ledger.js';
 import * as IMP from './impressao.js';
 import { previewServico, lancarServico } from './lancamento-servicos.js';
@@ -236,6 +237,7 @@ const look = (fn) => requireSessionWrap(async (req, res) => res.json(await fn(re
 function requireSessionWrap(fn) {
   return [requireSession, wrap(fn)];
 }
+app.get('/api/catalog', ...look((s,q) => getCatalog(s,q.refresh === '1')));
 app.get('/api/lookup/vehicles', ...look((s, q) => LK.searchVehicles(s, q.term || '')));
 app.get('/api/lookup/products', ...look((s, q) => LK.searchProducts(s, q.term || '', q.kind)));
 app.get('/api/lookup/people', ...look((s, q) => LK.searchPeople(s, q.term || '')));
