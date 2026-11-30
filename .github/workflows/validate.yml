@@ -27,3 +27,7 @@ jobs:
         working-directory: backend
       - run: npm test
         working-directory: backend
+      - run: npx playwright install --with-deps chromium
+        working-directory: backend
+      - run: node test/workbench.browser.js
+        working-directory: backend
