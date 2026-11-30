@@ -67,10 +67,12 @@ try {
  assert.equal(await page.locator('.work-group').count(),4);
  await page.getByText(/registros locais/).waitFor();
  const g1=page.locator('.work-group').nth(0),g2=page.locator('.work-group').nth(1);
+ await g1.getByLabel('Aplicar peças na OS e dar baixa').check();
+ await g1.getByLabel('Permitir criar OS se não houver aberta').check();
  await g1.locator('.group-fields .pick-value').first().click();
  await page.locator('.pick-pop li').filter({hasText:placa1}).first().click();
- await g2.locator('.group-fields .pick-value').first().click();
- await page.locator('.pick-pop li').filter({hasText:placa2}).first().click();
+ assert.equal(await g2.getByText('OS existente',{exact:true}).count(),0);
+ assert.equal(await g2.getByText('Veículo',{exact:true}).count(),0);
  const xml=(name,content)=>({name,mimeType:'application/xml',buffer:Buffer.from(content)});
  await g1.locator('input[type=file]').setInputFiles([xml('584.xml','<Nfse><InfNfse/></Nfse>'),xml('201.xml','<nfeProc><NFe><infNFe/></NFe></nfeProc>')]);
  await g1.getByRole('button',{name:'Editar',exact:true}).nth(1).waitFor();
@@ -96,7 +98,7 @@ try {
  assert.equal(sent[0].notas[1].payload.tipoEntrada,'avulsa');
  assert.equal(sent[0].notas[1].payload.os.placa,placa1);
  assert.equal(sent[0].notas[1].payload.os.nova.odometer,null);
- assert.equal(sent[1].notas[0].payload.os.placa,placa2);
+ assert.deepEqual(sent[1].notas[0].payload.os,{modo:'nenhuma'});
  assert.equal(errors.length,0,errors.join('\n'));
- console.log('OK: bancada 2×2, cache, importação mista, cancelar/salvar modal, dois grupos simultâneos com payloads isolados');
+ console.log('OK: bancada 2×2, cache, importação mista, cancelar/salvar modal, dois grupos simultâneos, um estoque sem placa e outro OS');
 } finally {await browser?.close();proc.kill();}

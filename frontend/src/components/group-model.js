@@ -6,7 +6,7 @@ export const defaults = {
  pecas:{destino:'os',tipoNf:'pedido',condicao:'auto',filial:'',almoxarifado:null,solicitante:null,setItem:null,grupo:null,duvida:'conferir',criarOs:true,filialOs:null,responsavel:'',tipo:'corrective',oficina:'outsourced',comentarioOs:''},
  servicos:{setItem:null,produto:null,status:'fixed',comentario:'',criarOs:true,filial:null,responsavel:'',tipo:'corrective'}
 };
-export function createGroup(id) { return {id,veiculo:null,os:null,osOptions:[],setItem:null,km:'',notas:[],job:null,loading:false,sending:false,error:''}; }
+export function createGroup(id) { return {id,aplicarOs:false,criarOs:false,veiculo:null,os:null,osOptions:[],setItem:null,km:'',notas:[],job:null,loading:false,sending:false,error:''}; }
 export function detectXml(root) {
  const tags=Array.from(root.getElementsByTagName('*'));
  const has=n=>tags.some(t=>t.localName.toLowerCase()===n.toLowerCase());
@@ -42,7 +42,9 @@ export function effectiveOs(g,n) {
  return os&&(!v||plate(v.placa||v.text)===plate(os.placa))?os:null;
 }
 export const setting=(g,n,p,k)=>n.override[k]??p[n.tipo][k];
-export const dest=(g,n,p)=>n.tipo==='servicos'?'os':setting(g,n,p,'destino');
+export const dest=(g,n,p)=>n.tipo==='servicos'?'os':n.override.destino??(g.aplicarOs?'os':'estoque');
+export const needsOs=(g,p)=>g.aplicarOs||g.notas.some(n=>n.p&&n.estado!=='lançada'&&dest(g,n,p)==='os');
+export const canCreateOs=(g,n)=>n.override.criarOs??g.criarOs;
 export const value=n=>Number(n.doc?.valorNota??n.doc?.valorServicos??0);
 export const editable=n=>['conferir','erro','pendente','cancelado'].includes(n.estado);
 export function kmFor(g,n) { return String((n.override.km??(n.kmCorrecao?n.km:g.km))||'').trim(); }
@@ -55,10 +57,11 @@ export function issues(g,n,p) {
  if(!n.fornecedor?.id)f.push('Fornecedor');
  if(dest(g,n,p)==='os'){
    if(!os&&!v?.placa)f.push('Veículo ou OS');
+   if(!os&&!canCreateOs(g,n))f.push('Selecionar OS existente ou autorizar criação');
    const options=(n.p.osSugeridas||[]).filter(o=>o.status==='pending'&&plate(o.placa)===plate(v?.placa));
    if(!os&&(options.length>1||(g.veiculo&&plate(g.veiculo.placa)===plate(v?.placa)&&g.osOptions.length>1)))f.push('Escolher OS aberta');
-   if(!os&&cfg.criarOs&&!cfg.responsavel)f.push('Responsável (configurações)');
-   if(!os&&cfg.criarOs&&!(n.tipo==='pecas'?cfg.filialOs:cfg.filial))f.push('Filial da OS (configurações)');
+   if(!os&&canCreateOs(g,n)&&!cfg.responsavel)f.push('Responsável (configurações)');
+   if(!os&&canCreateOs(g,n)&&!(n.tipo==='pecas'?cfg.filialOs:cfg.filial))f.push('Filial da OS (configurações)');
    if(!os&&km&&(!/^\d+$/.test(km)||!Number.isSafeInteger(Number(km))))f.push('Hodômetro inválido');
    if(!os&&n.kmCorrecao){const r=n.kmCorrecao;if(!km||!n.kmConfirmado||r.conflitante||(r.min!=null&&Number(km)<r.min)||(r.max!=null&&Number(km)>r.max))f.push('Conferir hodômetro solicitado pelo ESL');}
  }
@@ -86,7 +89,7 @@ export function build(g,n,p,units=[]) {
  const fornecedor={id:n.fornecedor.id,nome:n.fornecedor.text};
  const filialOs=n.tipo==='pecas'?cfg.filialOs:cfg.filial;
  const os=dest(g,n,p)==='estoque'?{modo:'nenhuma'}:selected?{modo:'existente',id:selected.id}:{
-   modo:'auto',placa:plate(v.placa),criarSeNaoHouver:cfg.criarOs,
+   modo:'auto',placa:plate(v.placa),criarSeNaoHouver:canCreateOs(g,n),
    nova:{odometer:km||null,corporationId:filialOs?.id,corporationText:filialOs?.text,maintenanceType:setting(g,n,p,'tipo'),date:n.tipo==='pecas'?n.p.date:d.date,time:n.tipo==='pecas'?n.p.time:d.time,workshopType:cfg.oficina||'outsourced',oficinaId:fornecedor.id,oficinaText:fornecedor.nome,receptionResponsible:cfg.responsavel,description:'Serviços - '+fornecedor.nome}
  };
  let payload;
