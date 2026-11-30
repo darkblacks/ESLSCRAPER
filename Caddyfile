@@ -47,3 +47,7 @@
 		}
 	}
 }
+
+# Sites adicionais locais; volume caddy-config persiste entre deploys.
+# Sem arquivos neste glob, o ESL continua funcionando normalmente.
+import /config/rotamaxi-sites/*.caddy
