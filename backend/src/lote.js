@@ -20,22 +20,23 @@ setInterval(() => {
 
 async function resolveOs(s, os) {
   if (os?.modo !== 'auto') return { os };
+  const novaForcada = os.novaForcada === true && os.criarSeNaoHouver === true;
   const placa = String(os.placa || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (!placa) return { erro: 'Sem placa/OS para esta nota.' };
-  const abertas = (await searchServiceOrders(s, { term: placa, status: 'pending' })).filter((o) => String(o.placa || '').toUpperCase() === placa);
+  const abertas = novaForcada ? [] : (await searchServiceOrders(s, { term: placa, status: 'pending' })).filter((o) => String(o.placa || '').toUpperCase().replace(/[^A-Z0-9]/g, '') === placa);
   if (abertas.length === 1) return { os: { modo: 'existente', id: abertas[0].id }, info: `OS ${abertas[0].numero} (aberta)` };
   if (abertas.length > 1) {
     return { erro: `Placa ${placa} tem ${abertas.length} OS abertas (${abertas.map((o) => o.numero).join(', ')}). Escolha a OS desta nota.`, osAbertas: abertas };
   }
   if (!os.criarSeNaoHouver) return { erro: `Placa ${placa} não tem OS aberta.` };
-  const v = (await searchVehicles(s, placa)).find((x) => String(x.placa).toUpperCase() === placa);
+  const v = (await searchVehicles(s, placa)).find((x) => String(x.placa).toUpperCase().replace(/[^A-Z0-9]/g, '') === placa);
   if (!v) return { erro: `Veículo ${placa} não encontrado na frota do ESL.` };
   const rawKm = os.nova?.odometer;
   const km = kmInteiro(rawKm);
   if (rawKm != null && String(rawKm).trim() && km === null) return { erro: 'Hodômetro inválido para ' + placa + '.' };
   // Vazio: deixa o formulário ESL preencher ou exigir o valor.
   return {
-    os: { ...os.nova, modo: 'nova', vehicleId: v.id, vehicleText: v.placa, placa: v.placa, odometer: km, confirmarMesmoVeiculo: false },
+    os: { ...os.nova, modo: 'nova', vehicleId: v.id, vehicleText: v.placa, placa: v.placa, odometer: km, confirmarMesmoVeiculo: novaForcada },
     info: `nova OS para ${placa}`,
   };
 }
