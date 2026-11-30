@@ -67,7 +67,7 @@ function onLogged(e) {
   authNeeded.value = null;
 }
 async function logout() {
-  await api.logout().catch(() => {});
+  try { await api.logout(); } catch(e) { alert(e.message); return; }
   setSession('');
   logado.value = false;
   authNeeded.value = null;

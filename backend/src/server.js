@@ -12,7 +12,7 @@ import * as LEDGER from './ledger.js';
 import * as IMP from './impressao.js';
 import { previewServico, lancarServico } from './lancamento-servicos.js';
 import { previewPecas, lancarPecas } from './lancamento-pecas.js';
-import { startBatch, getBatch, cancelBatch, getTelas } from './lote.js';
+import { startBatch, getBatch, cancelBatch, getTelas, listBatches } from './lote.js';
 import * as C from './config.js';
 import { listSessions, shutdown } from './esl.js';
 import { buscarXml } from './meudanfe.js';
@@ -180,6 +180,8 @@ app.get('/api/auth/status', (req, res) => {
 });
 
 app.post('/api/auth/logout', wrap(async (req, res) => {
+  const s = getSession(req.get('x-session-id'));
+  if (s?.emLote) return res.status(409).json({error:'Há grupos em andamento. Cancele ou aguarde antes de sair.'});
   await closeSession(req.get('x-session-id'));
   res.json({ ok: true });
 }));
@@ -289,17 +291,18 @@ app.post('/api/xml/pecas/lancar', requireSession, wrap(async (req, res) => {
 
 // Lote: { tipo: 'servicos'|'pecas', notas: [ { ref, payload } ] } → { id } ; progresso em GET /api/xml/lote/:id
 app.post('/api/xml/lote', requireSession, wrap(async (req, res) => {
-  const { tipo, notas = [] } = req.body || {};
-  if (!['servicos', 'pecas'].includes(tipo) || !notas.length) return res.status(400).json({ error: 'Informe tipo e notas.' });
+  const { tipo, notas = [], nome = '' } = req.body || {};
+  if (!['servicos', 'pecas', 'misto'].includes(tipo) || !Array.isArray(notas) || !notas.length || notas.some(n => !n?.payload || !n.ref || (tipo === 'misto' && !['servicos','pecas'].includes(n.tipo)) || (tipo !== 'misto' && n.tipo && n.tipo !== tipo)) || new Set(notas.map(n=>n.ref)).size !== notas.length) return res.status(400).json({ error: 'Informe tipo e notas.' });
   if (!commitOn()) return res.status(403).json({ error: 'Gravação desativada (ligue "gravação" no /admin ou ALLOW_COMMIT=true no .env).' });
-  res.json(startBatch(req.esl, tipo, notas, { commit: commitOn() }));
+  res.json(startBatch(req.esl, tipo, notas, { commit: commitOn(), nome: String(nome).slice(0,100) }));
 }));
+app.get('/api/xml/lotes', requireKnownSession, (req,res) => res.json(listBatches(req.esl.id)));
 app.get('/api/xml/lote/:id', requireKnownSession, (req, res) => {
-  const j = getBatch(req.params.id);
+  const j = getBatch(req.params.id, req.esl.id);
   return j ? res.json(j) : res.status(404).json({ error: 'Lote não encontrado.' });
 });
-app.get('/api/xml/lote/:id/telas/:ref', requireKnownSession, (req, res) => res.json(getTelas(req.params.id, req.params.ref)));
-app.post('/api/xml/lote/:id/cancelar', requireKnownSession, (req, res) => res.json(cancelBatch(req.params.id) || {}));
+app.get('/api/xml/lote/:id/telas/:ref', requireKnownSession, (req, res) => getBatch(req.params.id, req.esl.id) ? res.json(getTelas(req.params.id, req.params.ref)) : res.sendStatus(404));
+app.post('/api/xml/lote/:id/cancelar', requireKnownSession, (req, res) => getBatch(req.params.id, req.esl.id) ? res.json(cancelBatch(req.params.id) || {}) : res.sendStatus(404));
 
 // Histórico com filtros: ?tipo=pecas|servico&lote=LOTE-...&status=concluido|erro|em_andamento&nf=123&de=AAAA-MM-DD&ate=AAAA-MM-DD
 const filtrosHist = (q) => ({ tipo: q.tipo, lote: q.lote, status: q.status, nf: q.nf, de: q.de, ate: q.ate });

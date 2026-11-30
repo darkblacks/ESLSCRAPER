@@ -87,6 +87,46 @@ export async function adminCall(method, body, url = conexaoCfg.value.url) {
   return data;
 }
 
+// Catálogos de referência por sessão: pré-aquecimento, resultados imediatos e consulta remota quando necessário.
+const catalogos = new Map();
+const normal = v => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+const catalogKey = kind => JSON.stringify([conexaoCfg.value.url,sessionId.value,kind]);
+function catalog(kind) {
+  const key=catalogKey(kind);
+  let c=catalogos.get(key);
+  if(!c) {
+    c={ rows: new Map(), terms: new Map(), pending: new Map(), loaded:0 };
+    try {
+      const saved=JSON.parse(sessionStorage.getItem('esl_catalog:'+key)||'null');
+      if(saved && Date.now()-saved.loaded<3600000) {
+        c.loaded=saved.loaded;
+        for(const row of saved.rows) c.rows.set(String(row.id),row);
+      }
+    } catch {}
+    catalogos.set(key,c);
+  }
+  return c;
+}
+export function catalogLocal(kind,term='') {
+  const needle=normal(term);
+  return [...catalog(kind).rows.values()].filter(r=>normal(r.nome||r.text).includes(needle)).slice(0,100);
+}
+async function catalogSearch(kind,term='') {
+  const c=catalog(kind), key=catalogKey(kind), t=normal(term);
+  if(c.terms.has(t) && Date.now()-c.terms.get(t).at<300000) return c.terms.get(t).rows;
+  if(c.pending.has(t)) return c.pending.get(t);
+  const p=call('GET','/api/lookup/'+kind+q({term})).then(rows=>{
+    for(const row of rows) c.rows.set(String(row.id),row);
+    c.loaded=Date.now(); c.terms.set(t,{at:c.loaded,rows});
+    try { sessionStorage.setItem('esl_catalog:'+key,JSON.stringify({loaded:c.loaded,rows:[...c.rows.values()]})); } catch {}
+    return rows;
+  }).finally(()=>c.pending.delete(t));
+  c.pending.set(t,p); return p;
+}
+export async function warmCatalogs() {
+  if(!sessionId.value) return;
+  await Promise.allSettled(['set-items','groups','warehouses'].map(k=>catalogSearch(k)));
+}
 export const api = {
   health: () => call('GET', '/api/health'),
   login: (email, password, sessionId) => call('POST', '/api/auth/login', { email, password, sessionId }),
@@ -106,9 +146,9 @@ export const api = {
   products: (term, kind) => call('GET', '/api/lookup/products' + q({ term, kind })),
   people: (term) => call('GET', '/api/lookup/people' + q({ term })),
   employees: (term) => call('GET', '/api/lookup/employees' + q({ term })),
-  setItems: (term) => call('GET', '/api/lookup/set-items' + q({ term })),
-  warehouses: (term) => call('GET', '/api/lookup/warehouses' + q({ term })),
-  groups: (term) => call('GET', '/api/lookup/groups' + q({ term })),
+  setItems: (term) => catalogSearch('set-items',term),
+  warehouses: (term) => catalogSearch('warehouses',term),
+  groups: (term) => catalogSearch('groups',term),
   units: () => call('GET', '/api/lookup/units'),
   filiais: () => call('GET', '/api/lookup/filiais'),
   serviceOrders: (term, status) => call('GET', '/api/lookup/service-orders' + q({ term, status })),
@@ -119,7 +159,8 @@ export const api = {
   buscarXmlChave: (chave) => call('POST', '/api/xml/buscar-chave', { chave }),
   xmlPecasPreview: (file) => call('POST', '/api/xml/pecas/preview', { file }),
   xmlPecasLancar: (payload) => call('POST', '/api/xml/pecas/lancar', payload),
-  loteStart: (tipo, notas) => call('POST', '/api/xml/lote', { tipo, notas }),
+  loteStart: (tipo, notas, nome) => call('POST', '/api/xml/lote', { tipo, notas, nome }),
+  lotes: () => call('GET', '/api/xml/lotes'),
   loteStatus: (id) => call('GET', `/api/xml/lote/${id}`),
   loteTelas: (id, ref) => call('GET', `/api/xml/lote/${id}/telas/${ref}`),
   loteCancel: (id) => call('POST', `/api/xml/lote/${id}/cancelar`),

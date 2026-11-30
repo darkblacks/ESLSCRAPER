@@ -2,14 +2,14 @@
 import BuscaXmlChave from './BuscaXmlChave.vue';
 // Aba "XML de Peças" em lote: várias NF-e → cadastro das peças novas → entrada no estoque → aplicação na OS → baixa.
 import { reactive, computed, watch, ref } from 'vue';
-import { api } from '../api.js';
+import { api, catalogLocal, warmCatalogs } from '../api.js';
 import SearchPick from './SearchPick.vue';
 import HodometroOs from './HodometroOs.vue';
 import TelasEsl from './TelasEsl.vue';
 import TelaAoVivo from './TelaAoVivo.vue';
 import { useLote, fmt, ls, save, placaFmt, sugestaoComum, opcoesUnicas, inicialKm, trocarPlacaKm, consultarKm, pendenciaKm } from './useLote.js';
 
-const props = defineProps({ commitEnabled: Boolean });
+const props = defineProps({ commitEnabled: Boolean, prepararGrupo: Function });
 const TIPOS = [['corrective', 'Corretiva'], ['preventive', 'Preventiva'], ['preparation', 'Preparação'], ['damage', 'Avaria'], ['reform', 'Reforma'], ['help', 'Socorro']];
 
 const pad = reactive(ls('lote_pec_padroes', {
@@ -42,6 +42,10 @@ api.units().then((u) => (unidades.value = u)).catch(() => {});
 
 const searchPeople = async (t) => (await api.people(t)).map((p) => ({ id: p.id, text: p.nome, sub: p.documento }));
 const searchParts = async (t) => (await api.products(t, 'part')).map((p) => ({ id: p.id, text: p.text, sub: `${p.grupo || ''} · ${p.unidade || ''}` }));
+warmCatalogs();
+const localSetItems = t => catalogLocal('set-items',t).map(i=>({id:i.id,text:i.nome}));
+const localGroups = t => catalogLocal('groups',t).map(i=>({id:i.id,text:i.nome}));
+const localWarehouses = t => catalogLocal('warehouses',t).map(i=>({id:i.id,text:i.nome,sub:i.tipo}));
 const searchSetItems = async (t) => (await api.setItems(t)).map((i) => ({ id: i.id, text: i.nome }));
 const searchGroups = async (t) => (await api.groups(t)).map((g) => ({ id: g.id, text: g.nome }));
 const searchWarehouses = async (t) => (await api.warehouses(t)).map((w) => ({ id: w.id, text: w.nome, sub: w.tipo }));
@@ -185,6 +189,7 @@ function payload(l) {
 }
 
 function lancarTudo() {
+  if (props.prepararGrupo) { props.prepararGrupo(prontas.value.map(l=>({ref:l.ref,payload:payload(l)}))); return; }
   const n = prontas.value.length;
   const cad = prontas.value.reduce((a, l) => a + novas(l), 0);
   const soEstoque = prontas.value.filter((l) => destino(l) === 'estoque').length;
@@ -267,10 +272,10 @@ const SIT = { certo: 'ok', duvida: 'warn', nenhum: 'err' };
         <label>Filial (se o XML não indicar)
           <select v-model="pad.filial"><option value="">—</option><option v-for="f in filiais" :key="f.id" :value="f.nome">{{ f.nome }}</option></select>
         </label>
-        <label>Almoxarifado *<SearchPick v-model="pad.almoxarifado" :search="searchWarehouses" placeholder="ex.: PEÇAS SBC" /></label>
+        <label>Almoxarifado *<SearchPick v-model="pad.almoxarifado" :search="searchWarehouses" :local-search="localWarehouses" placeholder="ex.: PEÇAS SBC" /></label>
         <label>Solicitante da baixa<SearchPick v-model="pad.solicitante" :search="searchEmployees" placeholder="funcionário" /></label>
-        <label>Peças novas: conjunto e item<SearchPick  :model-value="pad.setItem || comumSet" @update:model-value="pad.setItem = $event" :options="opcoesSet" :search="searchSetItems" placeholder="ex.: Diversos - Peças" /></label>
-        <label>Peças novas: grupo<SearchPick  :model-value="pad.grupo || comumGrupo" @update:model-value="pad.grupo = $event" :options="opcoesGrupo" :search="searchGroups" placeholder="ex.: MECANICA" /></label>
+        <label>Peças novas: conjunto e item<SearchPick  :model-value="pad.setItem || comumSet" @update:model-value="pad.setItem = $event" :options="opcoesSet" :search="searchSetItems" :local-search="localSetItems" placeholder="ex.: Diversos - Peças" /></label>
+        <label>Peças novas: grupo<SearchPick  :model-value="pad.grupo || comumGrupo" @update:model-value="pad.grupo = $event" :options="opcoesGrupo" :search="searchGroups" :local-search="localGroups" placeholder="ex.: MECANICA" /></label>
         <label>Peça com correspondência duvidosa
           <select v-model="pad.duvida"><option value="conferir">deixar para eu conferir</option><option value="cadastrar">cadastrar como nova</option></select>
         </label>
@@ -300,6 +305,7 @@ const SIT = { certo: 'ok', duvida: 'warn', nenhum: 'err' };
         <thead><tr><th>NF</th><th>Fornecedor</th><th>Itens</th><th>Total</th><th>Destino / placa</th><th>Situação</th><th></th></tr></thead>
         <tbody>
           <template v-for="l in linhas" :key="l.ref">
+            <tr class="nf-heading"><td colspan="7"><b>NF {{ l.p?.nf?.numero || l.arquivo }} · {{ l.fornecedorSel?.text || l.p?.nf?.emitente?.nome || '' }} · {{ l.itens ? fmt(totalLinha(l)) : '' }}</b><small class="muted block">{{ l.p?.date || l.p?.doc?.date || '' }} · {{ l.placa || 'Sem placa' }} · {{ l.osSel?.text || '' }}</small></td></tr>
             <tr>
               <td><b>{{ l.p?.nf?.numero || l.arquivo }}</b><small class="muted block">{{ l.p?.date }}</small></td>
               <td>{{ l.fornecedorSel?.text || l.p?.nf?.emitente?.nome }}<small v-if="l.p && !l.p.fornecedor" class="msg block">não cadastrado</small>
@@ -405,8 +411,8 @@ const SIT = { certo: 'ok', duvida: 'warn', nenhum: 'err' };
                           <label>Nome<input v-model="it.novo.name" /></label>
                           <label>Unidade<select v-model="it.novo.unitId"><option :value="null">—</option><option v-for="u in unidades" :key="u.id" :value="u.id">{{ u.nome }}</option></select></label>
                           <small v-if="it.classificacao?.set?.selected || it.classificacao?.group?.selected" class="muted">Sugestão pelo XML — confira antes de lançar.</small>
-                           <label>Conjunto<SearchPick v-model="it.novo.setItem" :options="it.classificacao?.set?.options || []" :search="searchSetItems" :placeholder="pad.setItem?.text || 'padrão'" /></label>
-                          <label>Grupo<SearchPick v-model="it.novo.group" :options="it.classificacao?.group?.options || []" :search="searchGroups" :placeholder="pad.grupo?.text || 'padrão'" /></label>
+                           <label>Conjunto<SearchPick v-model="it.novo.setItem" :options="it.classificacao?.set?.options || []" :search="searchSetItems" :local-search="localSetItems" :placeholder="pad.setItem?.text || 'padrão'" /></label>
+                          <label>Grupo<SearchPick v-model="it.novo.group" :options="it.classificacao?.group?.options || []" :search="searchGroups" :local-search="localGroups" :placeholder="pad.grupo?.text || 'padrão'" /></label>
                         </div>
                       </td>
                     </tr>
@@ -444,7 +450,9 @@ const SIT = { certo: 'ok', duvida: 'warn', nenhum: 'err' };
       <span class="spacer" />
       <button class="ghost" @click="limpar">Limpar lista</button>
       <button class="big" :disabled="!prontas.length || (job && !job.fim) || !props.commitEnabled" @click="lancarTudo"
-        :title="props.commitEnabled ? '' : 'Ative ALLOW_COMMIT=true no backend'">LANÇAR {{ prontas.length }} NF(S) DE PEÇAS</button>
+        :title="props.commitEnabled ? '' : 'Ative ALLOW_COMMIT=true no backend'"><template v-if="props.prepararGrupo">Adicionar {{ prontas.length }} ao grupo</template><template v-else>LANÇAR {{ prontas.length }} NF(S) DE PEÇAS</template></button>
     </div>
   </div>
 </template>
+
+<style scoped>.nf-heading td{background:#8190a31c;border-top:2px solid #8190a344;padding:14px 10px;font-size:1rem}</style>

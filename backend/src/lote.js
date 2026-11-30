@@ -6,13 +6,16 @@ import { kmInteiro } from './hodometro.js';
 import { lancarServico } from './lancamento-servicos.js';
 import { lancarPecas } from './lancamento-pecas.js';
 import * as L from './ledger.js';
-import { searchServiceOrders, searchVehicles } from './lookups.js';
+import { searchServiceOrders, searchVehicles, getServiceOrder } from './lookups.js';
 
+import { GroupScheduler } from './group-scheduler.js';
+const scheduler = new GroupScheduler(4);
+const owners = new Map();
 const jobs = new Map(); // id -> job
 const telas = new Map(); // `${jobId}|${ref}` -> [{ em, legenda, img }]  (fora do job p/ o polling ficar leve)
 setInterval(() => {
   const lim = Date.now() - 6 * 3600_000;
-  for (const [id, j] of jobs) if (j.fim && Date.parse(j.fim) < lim) jobs.delete(id);
+  for (const [id, j] of jobs) if (j.fim && Date.parse(j.fim) < lim) { jobs.delete(id); owners.delete(id); for (const k of telas.keys()) if (k.startsWith(id+'|')) telas.delete(k); }
 }, 600_000).unref();
 
 async function resolveOs(s, os) {
@@ -36,16 +39,47 @@ async function resolveOs(s, os) {
 }
 
 /** tipo: 'servicos' | 'pecas'; notas: [{ ref, payload }] */
-export function startBatch(s, tipo, notas, { commit }) {
+export function startBatch(parent, tipo, notas, { commit, nome = '' }) {
   const id = crypto.randomUUID();
   const loteId = L.novoLoteId(); // ID legível do envio (LOTE-AAAAMMDD-XXXX), gravado em cada nota do histórico
   const job = {
-    id, loteId, tipo, total: notas.length, feitos: 0, atual: null, inicio: new Date().toISOString(), fim: null, cancelado: false,
-    resultados: notas.map((n) => ({ ref: n.ref, status: 'na fila' })),
+    id, loteId, tipo, nome, estado: 'na fila', worker: null, total: notas.length, feitos: 0, atual: null, inicio: new Date().toISOString(), fim: null, cancelado: false,
+    resultados: notas.map((n) => ({ ref: n.ref, status: 'na fila' })), documentos: notas.map(n=>({ref:n.ref,tipo:n.tipo||tipo,numero:n.payload.nf?.numero||n.payload.doc?.numero,fornecedor:n.payload.fornecedor?.nome})),
   };
   jobs.set(id, job);
-  s.emLote = true;
+  owners.set(id, parent.id);
+  parent.lotesAtivos = (parent.lotesAtivos || 0) + 1;
+  parent.emLote = true;
   (async () => {
+    // Resolve OS explícita para a mesma chave de placa usada pelo modo automático.
+    const keys = new Set();
+    for (const n of notas) {
+      const os = n.payload.os;
+      if (os?.modo === 'existente') {
+        const detail = await getServiceOrder(parent, os.id);
+        if (!detail.placa) throw new Error('Não foi possível identificar a placa da OS '+os.id);
+        keys.add('placa:'+String(detail.placa).toUpperCase().replace(/[^A-Z0-9]/g,''));
+        keys.add('os:'+os.id);
+      } else if (os?.placa) keys.add('placa:'+String(os.placa).toUpperCase().replace(/[^A-Z0-9]/g,''));
+      // Conservador: peças em comum e cadastros novos não concorrem entre grupos.
+      for (const it of n.payload.itens || []) {
+        if (it.produto?.id) keys.add('produto:'+it.produto.id);
+        if (it.novo?.code) keys.add('codigo:'+String(it.novo.code).trim().toUpperCase());
+        if (it.acao === 'cadastrar') keys.add('cadastro-pecas');
+      }
+    }
+    await scheduler.run(keys, async worker => {
+    job.worker = worker;
+    job.estado = 'executando';
+    const page = await parent.context.newPage();
+    const s = { id: parent.id, context: parent.context, page, busy: null,
+      get email() { return parent.email; },
+      get status() { return parent.status; },
+      set status(v) { parent.status = v; },
+      get lastUsed() { return parent.lastUsed; },
+      set lastUsed(v) { parent.lastUsed = v; }
+    };
+    try {
     // Login caiu: pausa o lote e espera o usuário entrar de novo (até 12 h); depois segue de onde parou.
     const esperarLogin = async () => {
       const limite = Date.now() + 12 * 3600_000;
@@ -75,7 +109,7 @@ export function startBatch(s, tipo, notas, { commit }) {
           s.page._trail = trilha;
           s.page._onShot = (t) => (job.ultimaTela = { ref: n.ref, legenda: t.legenda, em: t.em, img: t.img });
           telas.set(`${id}|${n.ref}`, trilha);
-          const r = tipo === 'pecas' ? await lancarPecas(s, payload, { commit, loteId }) : await lancarServico(s, payload, { commit, loteId });
+          const r = (n.tipo || tipo) === 'pecas' ? await lancarPecas(s, payload, { commit, loteId }) : await lancarServico(s, payload, { commit, loteId });
           delete r.servicosOs;
           if (r.screenshot) telas.get(`${id}|${n.ref}`)?.push({ em: new Date().toISOString(), legenda: r.ok ? 'tela final' : 'tela no momento do erro', img: r.screenshot });
           delete r.screenshot;
@@ -93,7 +127,6 @@ export function startBatch(s, tipo, notas, { commit }) {
         return lancarNota(i, n, passada, tentativa + 1);
       }
     };
-    try {
       for (const [i, n] of notas.entries()) {
         await lancarNota(i, n, 1);
         job.feitos++;
@@ -107,18 +140,28 @@ export function startBatch(s, tipo, notas, { commit }) {
         for (const [i, n] of deNovo) await lancarNota(i, n, 2);
       }
     } finally {
-      s.emLote = false;
+      await page.close().catch(() => {});
     }
+    }, () => job.cancelado);
+  })().catch(e => {
+    job.erro = e.message;
+    for (const r of job.resultados) if (['na fila','lançando'].includes(r.status)) Object.assign(r,{status:'erro',ok:false,error:e.message});
+  }).finally(() => {
+    if (job.cancelado) for (const r of job.resultados) if (r.status === 'na fila') r.status = 'cancelado';
+    parent.lotesAtivos--;
+    parent.emLote = parent.lotesAtivos > 0;
     job.atual = null;
+    job.estado = job.cancelado ? 'cancelado' : job.erro || job.resultados.some(r=>r.status!=='lançado') ? 'com pendências' : 'finalizado';
     job.fim = new Date().toISOString();
-  })();
+  });
   return job;
 }
 
-export const getBatch = (id) => jobs.get(id) || null;
+export const getBatch = (id, owner) => owners.get(id) === owner ? jobs.get(id) || null : null;
+export const listBatches = owner => [...jobs.values()].filter(j => owners.get(j.id) === owner).map(({ultimaTela,...j}) => j);
 export function cancelBatch(id) {
   const j = jobs.get(id);
-  if (j) j.cancelado = true;
+  if (j) { j.cancelado = true; scheduler.pump(); }
   return j;
 }
 

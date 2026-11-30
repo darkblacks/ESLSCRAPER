@@ -13,7 +13,8 @@ import { ref, computed, watch, nextTick, onBeforeUnmount } from 'vue';
 
 const props = defineProps({
   modelValue: Object, // { id, text }
-  search: Function, // async (term) => [{ id, text, sub }]
+  search: Function,
+  localSearch: Function, // async (term) => [{ id, text, sub }]
   placeholder: String,
   options: { type: Array, default: () => [] }, // sugestões prontas
 });
@@ -36,10 +37,14 @@ const open = computed({
     else if (abertoGlobal.value === id) abertoGlobal.value = null;
   },
 });
-const lista = computed(() => (term.value.length >= 2 ? results.value : props.options));
+const lista = computed(() => { const t=term.value; const rows=t.length>=2 ? [...results.value,...(props.localSearch?.(t)||[])] : [...props.options,...(props.localSearch?.(t)||[])]; return [...new Map(rows.map(o=>[String(o.id),o])).values()]; });
+let requestSeq=0;
 
 watch(term, (v) => {
   clearTimeout(t);
+  const seq=++requestSeq;
+  loading.value=false;
+  results.value=[];
   if (!v || v.length < 2) {
     results.value = [];
     return;
@@ -47,11 +52,12 @@ watch(term, (v) => {
   t = setTimeout(async () => {
     loading.value = true;
     try {
-      results.value = await props.search(v);
+      const rows = await props.search(v);
+      if(seq===requestSeq) results.value=rows;
     } catch {
-      results.value = [];
+      if(seq===requestSeq) results.value = [];
     } finally {
-      loading.value = false;
+      if(seq===requestSeq) loading.value = false;
     }
   }, 300);
 });
@@ -101,6 +107,7 @@ watch(open, async (v) => {
 });
 onBeforeUnmount(() => {
   desligar();
+  clearTimeout(t); requestSeq++;
   open.value = false;
 });
 
@@ -126,8 +133,8 @@ function enter() {
           <li v-for="o in lista" :key="o.id" @click="pick(o)">
             {{ o.text }}<small v-if="o.sub">{{ o.sub }}</small>
           </li>
-          <li v-if="!loading && term.length >= 2 && !results.length" class="muted">nada encontrado</li>
-          <li v-if="!loading && term.length < 2 && !options.length" class="muted">digite 2 letras para buscar</li>
+          <li v-if="!loading && term.length >= 2 && !lista.length" class="muted">nada encontrado</li>
+          <li v-if="!loading && term.length < 2 && !lista.length" class="muted">digite 2 letras para buscar</li>
         </ul>
       </div>
     </Teleport>

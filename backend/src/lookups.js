@@ -39,7 +39,7 @@ export async function searchVehicles(s, term) {
 
 export async function searchSetItems(s, term) {
   const list = await apiGet(s, `/fleet/sets/items/all?term=${enc(term || '')}`);
-  return list.slice(0, 30).map((i) => ({ id: i.id, nome: i.name_with_set || i.name }));
+  return (term ? list.slice(0, 30) : list).map((i) => ({ id: i.id, nome: i.name_with_set || i.name }));
 }
 
 const OS_STATUS = { pending: 'Pendente', finished: 'Finalizado', delivered: 'Entregue' };
