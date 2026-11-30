@@ -32,9 +32,40 @@ export async function searchEmployees(s, term) {
 
 /* ----------------------------- frota ------------------------------- */
 
-export async function searchVehicles(s, term) {
-  const list = await apiGet(s, `/vehicles?term=${enc(term)}&search%5Bonly_actives%5D=true&search%5Bfleet_managed%5D=true`);
-  return (term ? arr(list).slice(0,20) : arr(list)).map((v) => ({ id: v.id, placa: v.license_plate, modelo: v.model, hodometro: v.odometer, frota: v.fleet_number }));
+const normalizePlate = (value) => String(value ?? '').trim().toUpperCase().replace(/[\s-]/g, '');
+const isFullPlate = (value) => /^[A-Z]{3}\d[A-Z0-9]\d{2}$/.test(value);
+const mapVehicle = (v) => ({ id: v.id, placa: v.license_plate, modelo: v.model, hodometro: v.odometer, frota: v.fleet_number });
+
+export async function searchVehicles(s, term = '') {
+  const raw = String(term ?? '').trim();
+  const plate = normalizePlate(raw);
+  const active = { 'search[only_actives]': true };
+  const managed = { ...active, 'search[fleet_managed]': true };
+  const fetchVehicles = async (value, filters) => {
+    const response = await apiGet(s, `/vehicles?${qs({ term: value || undefined, ...filters })}${value ? '' : '&term='}`);
+    if (!Array.isArray(response) && !Array.isArray(response?.data)) {
+      throw new Error('Resposta inválida na consulta de veículos do ESL.');
+    }
+    return arr(response);
+  };
+
+  // Catálogo e buscas parciais mantêm o escopo original.
+  if (!isFullPlate(plate)) {
+    const rows = await fetchVehicles(raw, managed);
+    return (raw ? rows.slice(0, 20) : rows).map(mapVehicle);
+  }
+
+  // Placa completa: só devolver correspondências exatas, mesmo no fallback.
+  // Tentar a grafia sem/com hífen antes de ampliar os filtros.
+  const variants = [plate, `${plate.slice(0, 3)}-${plate.slice(3)}`];
+  for (const filters of [managed, active, {}]) {
+    for (const value of variants) {
+      const rows = await fetchVehicles(value, filters);
+      const exact = rows.filter(v => v.id != null && normalizePlate(v.license_plate) === plate);
+      if (exact.length) return [...new Map(exact.map(v => [String(v.id), v])).values()].map(mapVehicle);
+    }
+  }
+  return [];
 }
 
 export async function searchSetItems(s, term) {
