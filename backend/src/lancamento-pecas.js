@@ -81,7 +81,7 @@ async function storageInvoicesMentioning(s, issuerId, nf) {
  * refazer=true: a nota foi lançada por esta plataforma como AVULSA (só entrada, sem OS/baixa) e vai ser refeita como
  * PEDIDO → não bloqueia; a NF avulsa antiga é esvaziada depois que a nova estiver conferida (ver lancarPecas).
  */
-export async function checkPartsDuplicate(s, nf, fornecedorId, { refazer = false } = {}) {
+export async function checkPartsDuplicate(s, nf, fornecedorId, { refazer = false, completar = false } = {}) {
   const key = L.docKey({ chave: nf.chave, cnpj: nf.emitente.cnpj, numero: nf.numero, serie: nf.serie, tipo: 'nfe' });
   const reg = L.get(key);
   // NFs de entrada desta plataforma para esta nota (a atual e as anuladas ao refazer como Pedido) não contam como duplicidade
@@ -110,6 +110,7 @@ export async function checkPartsDuplicate(s, nf, fornecedorId, { refazer = false
 
   // "concluída" pelo histórico, mas a NF de entrada no ESL não bate com o XML → libera para a automação corrigir
   let divergente = null;
+  let entradaConferida = false;
   if (!out.refazer && reg?.status === 'concluido' && reg.etapas?.entrada?.invoiceId) {
     const mv = await storageInvoiceMovements(s, reg.etapas.entrada.invoiceId).catch(() => null);
     if (mv) {
@@ -118,13 +119,24 @@ export async function checkPartsDuplicate(s, nf, fornecedorId, { refazer = false
       const xi = nf.items || []; // no lançamento os itens vêm da tela (ver lancarPecas)
       const qx = xi.reduce((a, i) => a + Number(i.quantidade), 0);
       const vx = xi.reduce((a, i) => a + Number(i.valorTotal), 0);
-      if (mv.length !== xi.length || Math.abs(q - qx) > 0.001 || Math.abs(v - vx) > 0.05) {
+      entradaConferida = mv.length === xi.length && Math.abs(q - qx) <= 0.001 && Math.abs(v - vx) <= 0.05;
+      if (!entradaConferida) {
         divergente = `NF de entrada no ESL tem ${mv.length} itens / ${q} un / R$ ${money(v)}; o XML tem ${xi.length} / ${qx} / R$ ${money(vx)}`;
       }
     }
   }
+  const soEntrada = reg?.tipo === 'pecas' && reg.status === 'concluido' && reg.resultado?.somenteEntrada === true &&
+    reg.etapas?.entrada?.ok === true && ent && !reg.etapas.os && !reg.etapas.baixa && entradaConferida &&
+    !(reg.anteriores || []).some(a => a.retirada !== 'feita');
+  const complementoPendente = reg?.complementoOsBaixa === true && reg.status !== 'concluido' && ent;
+  const podeCompletar = (soEntrada || complementoPendente) && !refazer;
   if (out.refazer) {
     // segue: a nota vai ser lançada de novo como Pedido
+  } else if (podeCompletar && completar) {
+    out.retomavel = { status: 'complemento', etapas: Object.keys(reg.etapas || {}) };
+  } else if (complementoPendente) {
+    out.bloqueado = true;
+    out.motivos.push('Complemento de OS/baixa pendente: retome sem repetir a entrada.');
   } else if (divergente) {
     out.retomavel = { status: 'divergente', etapas: Object.keys(reg.etapas || {}), erro: `${divergente} — ao lançar, a automação corrige (inclui o que falta e remove o que sobra).` };
   } else if (reg?.status === 'concluido') {
@@ -146,7 +158,7 @@ export async function checkPartsDuplicate(s, nf, fornecedorId, { refazer = false
 
   if (fornecedorId) {
     const byNumber = (await findStorageInvoices(s, 'products', { numero: nf.numero, issuerId: fornecedorId })).filter((x) => !own.has(String(x.id)));
-    const bySefaz = sefaz ? (await findStorageInvoices(s, 'products', { numero: sefaz.numero, issuerId: fornecedorId })).filter((x) => x.purchaseInvoiceId === sefaz.id) : [];
+    const bySefaz = sefaz ? (await findStorageInvoices(s, 'products', { numero: sefaz.numero, issuerId: fornecedorId })).filter((x) => x.purchaseInvoiceId === sefaz.id && !own.has(String(x.id))) : [];
     const byComment = (await storageInvoicesMentioning(s, fornecedorId, nf)).filter((x) => !own.has(String(x.id)));
     const found = [...new Map([...byNumber, ...bySefaz, ...byComment].map((x) => [x.id, x])).values()];
     if (found.length) {
@@ -154,6 +166,9 @@ export async function checkPartsDuplicate(s, nf, fornecedorId, { refazer = false
       out.motivos.push(`A NF ${nf.numero} já tem entrada no estoque do ESL (Compras › Notas Fiscais Entrada).`);
       found.forEach((x) => out.existentes.push({ origem: 'NF de Entrada (Produtos e peças)', ...x }));
     }
+  }
+  if (podeCompletar && (completar ? !out.bloqueado : !old && out.motivos.length === 1)) {
+    out.completavel = { invoiceId: ent, osId: reg.etapas?.os?.id || null };
   }
   return out;
 }
@@ -302,11 +317,20 @@ export async function lancarPecas(s, payload, { commit, loteId = null }) {
   const passos = [];
   const p = (etapa, ok, msg, extra = {}) => passos.push({ etapa, ok, msg, ...extra });
 
-  if (payload.corrigirPedido) return corrigirPedidoLancado(s, payload, { commit });
+  if (payload.corrigirPedido && !payload.completarOsBaixa) return corrigirPedidoLancado(s, payload, { commit });
 
   // 1) Revalida duplicidade do XML
   const nfComItens = { ...nf, items: nf.items || itens.map((i) => ({ quantidade: Number(i.quantidade), valorTotal: Math.round(Number(i.quantidade) * Number(i.valorUnitario) * 100) / 100 })) };
-  const dup = await checkPartsDuplicate(s, nfComItens, fornecedor.id, { refazer });
+  const key = L.docKey({ chave: nf.chave, cnpj: nf.emitente.cnpj, numero: nf.numero, serie: nf.serie, tipo: 'nfe' });
+  L.lock(key);
+  try {
+  const completar = payload.completarOsBaixa === true;
+  if (completar && (refazer || os.modo !== 'existente' || itens.some(it => it.acao !== 'existente'))) {
+    return { ok: false, etapa: 'validação', error: 'Complemento exige OS existente e peças já cadastradas, sem refazer entrada.' };
+  }
+  const dup = await checkPartsDuplicate(s, nfComItens, fornecedor.id, { refazer, completar });
+  if (completar && !dup.completavel) return { ok: false, etapa: 'duplicidade', error: dup.motivos.join(' ') || 'Entrada anterior não confirmada para complemento.' };
+  if (completar && dup.completavel.osId && String(dup.completavel.osId) !== String(os.id)) return { ok: false, etapa: 'OS', error: 'Retome na mesma OS do complemento anterior.' };
   if (dup.bloqueado) return { ok: false, etapa: 'duplicidade', error: dup.motivos.join(' '), duplicidade: dup };
   const pendentes = () => (L.get(dup.docKey)?.anteriores || []).filter((a) => a.retirada !== 'feita');
   if (refazer && !dup.refazer && !pendentes().length) {
@@ -314,10 +338,7 @@ export async function lancarPecas(s, payload, { commit, loteId = null }) {
   }
   p('Duplicidade do XML', true, dup.retomavel ? 'Processamento anterior incompleto encontrado — retomando.' : 'Nota ainda não lançada no ESL.');
 
-  const key = dup.docKey;
-  L.lock(key);
-  try {
-  L.begin(key, { tipo: 'pecas', numero: nf.numero, serie: nf.serie, chave: nf.chave, fornecedor: fornecedor.nome, cnpj: onlyDigits(nf.emitente.cnpj), valor: nf.valorNota, usuario: s.email });
+  L.begin(key, { ...(completar ? { complementoOsBaixa: true } : {}), tipo: 'pecas', numero: nf.numero, serie: nf.serie, chave: nf.chave, fornecedor: fornecedor.nome, cnpj: onlyDigits(nf.emitente.cnpj), valor: nf.valorNota, usuario: s.email });
   L.marcarLote(key, loteId);
   if (dup.refazer) {
     L.arquivarEtapas(key, { invoiceId: dup.refazer.invoiceId, tipo: dup.refazer.tipo, motivo: 'refeita como Pedido', retirada: 'pendente' });
@@ -332,8 +353,30 @@ export async function lancarPecas(s, payload, { commit, loteId = null }) {
   const usados = {}; // nItem -> id do movimento casado
   const itensResumo = () => itens.map((it) => ({ ...itensRes(it), quantidade: it.quantidade, valorUnitario: it.valorUnitario }));
   try {
+    const produtos = { ...(E().cadastros?.produtos || {}) };
+    let invoiceId = E().entrada?.invoiceId;
+    const qEsp = itens.reduce((a, i) => a + Number(i.quantidade), 0);
+    const vEsp = itens.reduce((a, i) => a + Number(i.quantidade) * Number(i.valorUnitario), 0);
+    let vGrav;
+    if (completar) {
+      // Apenas leitura da entrada existente: não cadastra, não recria e não corrige NF/pedido.
+      const movs = await storageInvoiceMovements(s, invoiceId);
+      const pool = [...movs];
+      for (const it of itens) {
+        const i = pool.findIndex(m => String(m.produtoId) === String(it.produto.id) &&
+          Math.abs(m.quantidade - Number(it.quantidade)) < 0.001 &&
+          Math.abs(m.valorUnitario - Number(it.valorUnitario)) < 0.01 &&
+          norm(m.local) === norm(almoxarifado.nome) && !!String(m.local || '').trim());
+        if (i < 0) throw Object.assign(new Error('Entrada anterior não confere com peça, quantidade, valor ou almoxarifado do item ' + it.nItem + '. Nenhuma alteração na entrada foi feita.'), { etapa: 'Conferência da entrada existente' });
+        pool.splice(i, 1);
+        produtos[it.nItem] = { id: it.produto.id, text: it.produto.text };
+        itensRes(it).entrada = { ok: true, msg: 'Entrada existente conferida; não repetida.' };
+      }
+      vGrav = movs.reduce((a, m) => a + m.total, 0);
+      if (pool.length || Math.abs(vGrav - vEsp) > 0.05) throw Object.assign(new Error('Entrada existente diverge do XML; nenhuma alteração realizada.'), { etapa: 'Conferência da entrada existente' });
+      p('Entrada no estoque', true, 'Entrada existente conferida e preservada; seguindo somente para OS e baixa.');
+    } else {
     // 2) Cadastro das peças novas
-    const produtos = { ...(E().cadastros?.produtos || {}) }; // nItem -> {id,text}
     for (const it of itens) {
       if (it.acao !== 'cadastrar') {
         produtos[it.nItem] = { id: it.produto.id, text: it.produto.text }; // sempre o que está na tela (ignora cache antigo)
@@ -375,7 +418,6 @@ export async function lancarPecas(s, payload, { commit, loteId = null }) {
     const pag = payload.condicaoPagamento && ['A PRAZO', 'CARTAO CREDITO', 'A VISTA'].includes(String(payload.condicaoPagamento).toUpperCase())
       ? { condicao: String(payload.condicaoPagamento).toUpperCase(), motivo: 'escolhida na tela' }
       : condicaoPagamentoDe(nf);
-    let invoiceId = E().entrada?.invoiceId;
     if (!invoiceId && tipoNf === 'Avulsa') {
       ctx(s.page, `NF ${nf.numero} · entrada avulsa · cabeçalho`);
       invoiceId = await createStorageInvoice(s, {
@@ -607,10 +649,8 @@ export async function lancarPecas(s, payload, { commit, loteId = null }) {
       if (!faltando().length) p('Correção automática', true, `NF de entrada ${invoiceId} refeita com todos os ${itens.length} itens.`);
     }
     const movs = await storageInvoiceMovements(s, invoiceId);
-    const qEsp = itens.reduce((a, i) => a + Number(i.quantidade), 0);
     let qGrav = movs.reduce((a, m) => a + m.quantidade, 0);
-    const vEsp = itens.reduce((a, i) => a + Number(i.quantidade) * Number(i.valorUnitario), 0);
-    let vGrav = movs.reduce((a, m) => a + m.total, 0);
+    vGrav = movs.reduce((a, m) => a + m.total, 0);
     const falhasAntes = itens.filter((it) => !itensRes(it).entrada?.ok && !usados[it.nItem]); // não gravou (os de valor errado são corrigidos abaixo)
     if (falhasAntes.length) {
       throw Object.assign(new Error(`Entrada incompleta mesmo após a correção automática (repeti os itens e refiz a NF): ${itens.length - falhasAntes.length} de ${itens.length} itens OK. ` +
@@ -705,6 +745,8 @@ export async function lancarPecas(s, payload, { commit, loteId = null }) {
       L.atualizarAnterior(key, old, { retirada: 'feita', itensRetirados: antigos.length, novaEntrada: invoiceId });
       p('Retirada da NF avulsa', true, `${antigos.length} item(ns) retirados da NF avulsa id ${old}; os itens ficam só na NF id ${invoiceId} (Pedido).`);
     }
+
+    } // fim das operações de entrada (nunca executadas no complemento)
 
     // Só entrada no estoque (compra para estoque): termina aqui, sem OS e sem baixa.
     if (os.modo === 'nenhuma') {
