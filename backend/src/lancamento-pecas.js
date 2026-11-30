@@ -125,8 +125,8 @@ export async function checkPartsDuplicate(s, nf, fornecedorId, { refazer = false
       }
     }
   }
-  const soEntrada = reg?.tipo === 'pecas' && reg.status === 'concluido' && reg.resultado?.somenteEntrada === true &&
-    reg.etapas?.entrada?.ok === true && ent && !reg.etapas.os && !reg.etapas.baixa && entradaConferida &&
+  const soEntrada = reg?.tipo === 'pecas' && reg.status === 'concluido' && reg.resultado?.somenteEntrada !== false &&
+    reg.etapas?.entrada?.ok === true && ent && !reg.etapas.os && !reg.etapas.baixa && !reg.resultado?.osId && !reg.resultado?.withdrawalId && entradaConferida &&
     !(reg.anteriores || []).some(a => a.retirada !== 'feita');
   const complementoPendente = reg?.complementoOsBaixa === true && reg.status !== 'concluido' && ent;
   const podeCompletar = (soEntrada || complementoPendente) && !refazer;
@@ -137,7 +137,7 @@ export async function checkPartsDuplicate(s, nf, fornecedorId, { refazer = false
   } else if (complementoPendente) {
     out.bloqueado = true;
     out.motivos.push('Complemento de OS/baixa pendente: retome sem repetir a entrada.');
-  } else if (divergente) {
+  } else if (divergente && !reg?.complementoOsBaixa) {
     out.retomavel = { status: 'divergente', etapas: Object.keys(reg.etapas || {}), erro: `${divergente} — ao lançar, a automação corrige (inclui o que falta e remove o que sobra).` };
   } else if (reg?.status === 'concluido') {
     out.bloqueado = true;
@@ -325,12 +325,12 @@ export async function lancarPecas(s, payload, { commit, loteId = null }) {
   L.lock(key);
   try {
   const completar = payload.completarOsBaixa === true;
-  if (completar && (refazer || os.modo !== 'existente' || itens.some(it => it.acao !== 'existente'))) {
-    return { ok: false, etapa: 'validação', error: 'Complemento exige OS existente e peças já cadastradas, sem refazer entrada.' };
+  if (completar && (refazer || !['existente', 'nova'].includes(os.modo) || itens.some(it => it.acao !== 'existente'))) {
+    return { ok: false, etapa: 'validação', error: 'Complemento exige OS existente ou nova autorizada e peças já cadastradas, sem refazer entrada.' };
   }
   const dup = await checkPartsDuplicate(s, nfComItens, fornecedor.id, { refazer, completar });
   if (completar && !dup.completavel) return { ok: false, etapa: 'duplicidade', error: dup.motivos.join(' ') || 'Entrada anterior não confirmada para complemento.' };
-  if (completar && dup.completavel.osId && String(dup.completavel.osId) !== String(os.id)) return { ok: false, etapa: 'OS', error: 'Retome na mesma OS do complemento anterior.' };
+  if (completar && dup.completavel.osId && os.modo === 'existente' && String(dup.completavel.osId) !== String(os.id)) return { ok: false, etapa: 'OS', error: 'Retome na mesma OS do complemento anterior.' };
   if (dup.bloqueado) return { ok: false, etapa: 'duplicidade', error: dup.motivos.join(' '), duplicidade: dup };
   const pendentes = () => (L.get(dup.docKey)?.anteriores || []).filter((a) => a.retirada !== 'feita');
   if (refazer && !dup.refazer && !pendentes().length) {
@@ -767,6 +767,7 @@ export async function lancarPecas(s, payload, { commit, loteId = null }) {
     let osInfo;
     if (osId) {
       osInfo = await getServiceOrder(s, osId);
+      if (completar && os.modo === 'nova' && norm(os.placa || os.vehicleText) !== norm(osInfo.placa)) throw Object.assign(new Error('Retome na mesma placa da OS anterior.'), { etapa: 'OS' });
       if (osInfo.status !== 'pending') throw Object.assign(new Error(`A OS ${osInfo.numero} está "${osInfo.statusTexto}" — só é possível aplicar peças em OS pendente.`), { etapa: 'OS' });
       L.step(key, 'os', { id: osInfo.id, numero: osInfo.numero, placa: osInfo.placa });
     } else {
@@ -782,6 +783,7 @@ export async function lancarPecas(s, payload, { commit, loteId = null }) {
       osId = await createServiceOrder(s, {
         ...os, description: os.description || `Peças ${ref}`, comments: `${ref} ${mk}`,
       });
+      L.step(key, 'os', { id: osId, placa: os.placa || os.vehicleText, criada: true });
       osInfo = await getServiceOrder(s, osId);
       L.step(key, 'os', { id: osId, numero: osInfo.numero, placa: osInfo.placa, criada: true });
       p('OS', true, `OS ${osInfo.numero} criada.`);
