@@ -255,7 +255,7 @@ export async function findStorageInvoiceByOrder(s, issuerId, orderId) {
 
 export async function storageInvoiceMovements(s, id) {
   const r = await apiGet(s, `/storage/invoices/${id}/movements?page=1&per=200`);
-  return arr(r).map((m) => ({ id: m.id, codigo: m.purchase_product_code, nome: m.purchase_product_name, quantidade: Number(m.amount), valorUnitario: Number(m.unitary_value), total: Number(m.total_value), local: m.locale }));
+  return arr(r).map((m) => ({ id: m.id, produtoId: m.purchase_product_id ?? m.purchase_product?.id ?? null, codigo: m.purchase_product_code, nome: m.purchase_product_name, quantidade: Number(m.amount), valorUnitario: Number(m.unitary_value), total: Number(m.total_value), local: m.locale }));
 }
 
 export async function withdrawalMovements(s, id) {
