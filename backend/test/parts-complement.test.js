@@ -22,7 +22,7 @@ function fixture({ complete = false, divergent = false } = {}) {
   const s = { email: 'teste', context: { request: { get: async (url) => {
     calls.push(url);
     const p = new URL(url).pathname;
-    const result = p === '/storage/invoices/55/movements' ? [{ id: 1, purchase_product_id: 7, purchase_product_code: 'X', amount: 1, unitary_value: divergent ? 1 : 640, total: divergent ? 1 : 640, locale: 'Peças' }] : p === '/storage/invoice/products/55.json' ? { invoice_type: 'order' } : [];
+    const result = p === '/storage/invoices/55/movements' ? [{ id: 1, purchase_product_id: 7, purchase_product_code: 'X', amount: 1, unitary_value: divergent ? 1 : 640, total_value: divergent ? 1 : 640, locale: 'Peças' }] : p === '/storage/invoice/products/55.json' ? { invoice_type: 'order' } : [];
     return { url: () => url, text: async () => JSON.stringify(result), status: () => 200 };
   } } } };
   return { nf, key, s, calls };
@@ -52,4 +52,13 @@ test('complemento rejeita almoxarifado diferente sem escrever no ESL e preserva 
  const preview = await checkPartsDuplicate(s, nf, 1);
  assert.equal(preview.bloqueado, true);
  assert.equal(preview.completavel.invoiceId, 55);
+});
+
+test('movimento real do ESL preserva o ID, código e total_value', async () => {
+ const { s } = fixture();
+ const { storageInvoiceMovements } = await import('../src/lookups.js');
+ const rows = await storageInvoiceMovements(s, 55);
+ assert.equal(rows[0].produtoId, 7);
+ assert.equal(rows[0].codigo, 'X');
+ assert.equal(rows[0].total, 640);
 });
