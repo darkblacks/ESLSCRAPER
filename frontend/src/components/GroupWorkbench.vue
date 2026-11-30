@@ -95,7 +95,8 @@ function move(g,i,d){if(active(g)||i+d<0||i+d>=g.notas.length)return;[g.notas[i]
 function remove(g,n){if(!active(g))g.notas=g.notas.filter(x=>x!==n);}
 function recover(g,n,kind){
  if(n.duplicadoLocal||active(g))return;
- openEditor(g,n);if(editor.value){editor.value.draft.override[kind]=true;editor.value.draft.estado='conferir';editor.value.draft.erro='';}
+ if(kind==='completar'&&!confirm('A entrada existente será preservada. Confirme que esta NF ainda não teve baixa manual no estoque e selecione a OS correta. Continuar?'))return;
+ openEditor(g,n);if(editor.value){const d=editor.value.draft;d.override[kind]=true;d.estado='conferir';d.erro='';if(kind==='completar'){d.override.destino='os';d.override.criarOs=false;delete d.override.refazer;delete d.override.corrigir;}}
 }
 async function launch(g){
  if(!canSend(g)||!props.commitEnabled)return;
@@ -174,7 +175,9 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
       </div>
       <small v-if="n.erro" class="msg block">{{ n.erro }}</small>
       <small v-if="n.p&&editable(n)&&issues(g,n,prefs).length" class="warnc block">{{ issues(g,n,prefs).join(' · ') }}</small>
-      <button v-if="n.estado==='bloqueada'&&n.p?.duplicidade?.refazivel&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'refazer')">Refazer como Pedido</button>
+      <button v-if="n.estado==='bloqueada'&&n.p?.duplicidade?.completavel&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'completar')">Completar OS e baixa (sem nova entrada)</button>
+       <small v-if="n.override?.completar" class="block muted">Entrada existente: somente OS e baixa.</small>
+       <button v-if="n.estado==='bloqueada'&&n.p?.duplicidade?.refazivel&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'refazer')">Refazer como Pedido</button>
       <button v-if="n.estado==='bloqueada'&&n.p?.duplicidade?.corrigivel&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'corrigir')">Corrigir pedido</button>
       <button v-if="n.p&&n.tipo==='pecas'&&n.estado==='conferir'&&!active(g)" class="ghost small" @click="confirm('Reinterpretar a NF-e como serviço? As edições desta nota serão substituídas.')&&preview(g,n,'servicos')">Tratar como serviço</button>
       <button v-if="!n.p&&n.estado==='erro'&&n.tipo&&!active(g)" class="ghost small" @click="preview(g,n,n.tipo)">Tentar leitura novamente</button>
@@ -198,7 +201,8 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
       <h3>Conferência</h3>
       <div class="edit-grid">
        <label>Fornecedor no ESL<SearchPick v-model="editor.draft.fornecedor" :search="t=>search('people',t)" :local-search="t=>local('people',t)" /></label>
-       <label v-if="editor.draft.tipo==='pecas'">Destino desta NF<select :value="dest(editor.g,editor.draft,prefs)" @change="editor.draft.override.destino=$event.target.value"><option value="estoque">Somente entrada em estoque</option><option value="os">Entrada + OS + baixa</option></select></label>
+       <p v-if="editor.draft.override.completar" class="muted">Entrada existente conferida no lançamento. Somente aplicação na OS e baixa; selecione a OS e confirme o almoxarifado nas configurações.</p>
+        <label v-if="editor.draft.tipo==='pecas'&&!editor.draft.override.completar">Destino desta NF<select :value="dest(editor.g,editor.draft,prefs)" @change="editor.draft.override.destino=$event.target.value"><option value="estoque">Somente entrada em estoque</option><option value="os">Entrada + OS + baixa</option></select></label>
         <template v-if="dest(editor.g,editor.draft,prefs)==='os'">
         <label>Veículo<SearchPick :model-value="effectiveVehicle(editor.g,editor.draft)" @update:model-value="v=>editVehicle(editor,v)" :search="t=>search('vehicles',t)" :local-search="t=>local('vehicles',t)" /></label>
        <label>OS existente<SearchPick :model-value="effectiveOs(editor.g,editor.draft)" :options="editor.osOptions" :search="searchOs" @update:model-value="o=>selectNoteOs(editor,o)" placeholder="Buscar pelo número da OS"/><button type="button" v-if="effectiveOs(editor.g,editor.draft)" class="text-btn" @click="editor.draft.override.os=null">Limpar OS</button></label>
