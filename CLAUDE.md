@@ -9,7 +9,8 @@ Automação do ESL Cloud da Transmassa (`https://transmassa.eslcloud.com.br`) vi
 (NF-e de peças, NFS-e de serviços) e lança no ESL (OS, peças, estoque), com histórico e retomada.
 
 - `frontend/` — Vue 3 + Vite, publicado no **Netlify** (deploy próprio do Netlify a partir do GitHub).
-  **Não alterar sem autorização do usuário.** Só leia para entender os contratos da API (`frontend/src/api.js`).
+  Pode ser alterado sempre que for para funcionar/melhorar o fluxo (liberado pelo usuário em 02/12/2026). Mantenha os
+  contratos da API (`frontend/src/api.js`) em sincronia com o backend e rode os testes + `npm run build` antes de publicar.
 - `backend/` — Node (ESM) + Express + Playwright, roda na VPS em Docker (`backend/Dockerfile`).
 - `docker-compose.yml` + `Caddyfile` — backend + Caddy (HTTPS automático). `ops/` — deploy, backup, systemd.
 

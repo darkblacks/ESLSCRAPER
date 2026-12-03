@@ -5,12 +5,12 @@ import path from 'node:path';
 import * as L from './ledger.js';
 import { recuperarRestricao, acumularRestricoes } from './hodometro.js';
 import { apiGet } from './esl.js';
-import { createClassifier } from './classificacao.js';
+import { createClassifier, votarClassificacao, semelhanca } from './classificacao.js';
 import { parseNfe, splitEmissao, condicaoPagamentoDe } from './nfe.js';
 import {
   findPersonByDocument, findPurchaseInvoice, findStorageInvoices, storageInvoiceMovements, withdrawalMovements,
   searchSetItems, searchGroups, searchProducts, searchVehicles, searchServiceOrders, getServiceOrder, matchUnit, listFiliais,
-  getPurchaseOrder, purchaseOrderItems, findStorageInvoiceByOrder, searchWarehouses,
+  getPurchaseOrder, purchaseOrderItems, findStorageInvoiceByOrder, searchWarehouses, getPartDetail,
 } from './lookups.js';
 import { createPart, createStorageInvoice, linkOrderItem, linkOrderItemRapido, createPurchaseOrder, updatePurchaseOrderHeader, addPurchaseOrderItem, createStorageInvoiceFromOrder, setStorageInvoiceComments, addStorageMovement, setStorageInvoiceTotals, deleteStorageMovement, excluirItemEntrada, createWithdrawal, addWithdrawalItem, pageShot, appendStorageInvoiceComment } from './estoque.js';
 import { ctx } from './ui.js';
@@ -177,40 +177,97 @@ export async function checkPartsDuplicate(s, nf, fornecedorId, { refazer = false
 /* Pré-visualização                                                   */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Nota de semelhança entre um item do XML e uma peça do ESL (só pelo código — nome parecido não basta para "certo").
+ * 100 = código do fornecedor idêntico; 92 = código-base ("VA32634-143" → "VA32634"); 90 = EAN; 85 = código OEM
+ * (o ESL costuma ter o OEM com 1–2 letras de prefixo, ex. "A9584770015"); 50 = código citado na descrição; 45 = nome igual.
+ */
+export function pontuarPeca(item, p) {
+  const pc = norm(p.codigo);
+  const oem = norm(item.oem);
+  if (pc && pc === norm(item.cProd)) return 100;
+  if (pc && item.cProdBase && norm(item.cProdBase) !== norm(item.cProd) && pc === norm(item.cProdBase)) return 92;
+  if (pc && item.ean && pc === norm(item.ean)) return 90;
+  if (pc && oem && (pc === oem || (pc.endsWith(oem) && pc.length - oem.length <= 2))) return 85;
+  if (pc && pc.length >= 5 && norm(item.descricao).includes(pc)) return 50;
+  if (norm(p.nome) && norm(p.nome) === norm(item.nomeLimpo)) return 45;
+  return 10;
+}
+
+/**
+ * Decide a peça do item: certo | duvida | nenhum.
+ * - de-para aprendido (mesmo fornecedor + código) vale, a não ser que exista OUTRA peça com o código idêntico;
+ * - um único código forte (≥ 90) vence mesmo havendo um OEM parecido (85) — antes isso caía em "dúvida" à toa;
+ * - só OEM (85): vale se for o único.
+ */
+export function decidirPeca(sugestoes, learned) {
+  const top = sugestoes[0];
+  const empatados = top ? sugestoes.filter((x) => x.score === top.score) : [];
+  const exato = sugestoes.find((x) => x.score >= 100);
+  if (learned && (!exato || String(exato.id) === String(learned.id))) {
+    return { situacao: 'certo', produto: { ...learned, via: 'já usado antes para este código do fornecedor' } };
+  }
+  const unico = top && empatados.length === 1;
+  const segundo = sugestoes[1]?.score || 0;
+  if (unico && ((top.score >= 90 && segundo < 90) || (top.score === 85 && segundo < 85))) {
+    return { situacao: 'certo', produto: { id: top.id, text: top.text, via: `código ${top.codigo}` } };
+  }
+  return { situacao: sugestoes.length ? 'duvida' : 'nenhum', produto: null };
+}
+
 /** Sugestões de peça para um item, com classificação: certo | duvida | nenhum. */
 async function matchItem(s, cnpj, item) {
-  const learned = L.learnedPart(cnpj, item.cProd);
+  const learned = L.learnedPart(onlyDigits(cnpj), item.cProd);
   const terms = [...new Set([item.cProd, item.cProdBase, item.oem, item.ean, item.nomeLimpo.split(/\s+/).slice(0, 3).join(' ')].filter(Boolean))];
   const seen = new Map();
-  for (const t of terms) {
-    for (const p of await searchProducts(s, t, 'part').catch(() => [])) {
-      if (seen.has(p.id)) continue;
-      let score = 10;
-      const pc = norm(p.codigo);
-      if (pc && (pc === norm(item.cProd) || pc === norm(item.cProdBase))) score = 95;
-      else if (item.oem && pc.endsWith(norm(item.oem))) score = 85;
-      else if (item.ean && pc === norm(item.ean)) score = 85;
-      else if (pc && norm(item.descricao).includes(pc) && pc.length >= 5) score = 50;
-      else if (norm(p.nome) === norm(item.nomeLimpo)) score = 45;
-      seen.set(p.id, { ...p, score, via: t });
+  const listas = await Promise.all(terms.map((t) => searchProducts(s, t, 'part').catch(() => [])));
+  listas.forEach((lista, k) => {
+    for (const p of lista) {
+      const score = pontuarPeca(item, p);
+      if (!seen.has(p.id) || seen.get(p.id).score < score) seen.set(p.id, { ...p, score, via: terms[k] });
     }
-  }
+  });
   const sugestoes = [...seen.values()].sort((a, b) => b.score - a.score).slice(0, 8);
-  const top = sugestoes[0];
-  const second = sugestoes[1];
-  let situacao = 'nenhum';
-  let produto = null;
-  const exato = sugestoes.find((x) => x.score >= 95);
-  if (learned && (!exato || String(exato.id) === String(learned.id))) {
-    situacao = 'certo';
-    produto = { ...learned, via: 'já usado antes para este código do fornecedor' };
-  } else if (top && top.score >= 85 && !(second && second.score >= 85)) {
-    situacao = 'certo';
-    produto = { id: top.id, text: top.text, via: `código ${top.codigo}` };
-  } else if (sugestoes.length) {
-    situacao = 'duvida';
+  return { ...decidirPeca(sugestoes, learned), sugestoes };
+}
+
+/** Até n promessas por vez (não sobrecarrega o ESL). */
+async function emParalelo(lista, n, fn) {
+  const out = new Array(lista.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, lista.length) }, async () => {
+    while (i < lista.length) { const k = i++; out[k] = await fn(lista[k], k); }
+  }));
+  return out;
+}
+
+/**
+ * Classificação de uma peça NOVA pelo que já existe no ESL: busca peças com nome parecido (e as sugestões de código),
+ * lê o conjunto/item e o grupo de cada uma e vota; soma o aprendido por NCM. Sem maioria clara, cai na classificação
+ * por palavras (catálogo de conjuntos/itens) e deixa para conferir.
+ */
+async function classificarPecaNova(s, it, sugestoes, gruposPecas, porPalavras) {
+  const descricao = it.nomeLimpo || it.descricao;
+  const palavras = String(descricao).toUpperCase().split(/[^A-Z0-9À-Ú]+/).filter((w) => w.length >= 3 && !/^\d+$/.test(w));
+  const termos = [...new Set([palavras.slice(0, 3).join(' '), palavras.slice(0, 2).join(' '), palavras[0] && palavras[2] && `${palavras[0]} ${palavras[2]}`, palavras[0]].filter((t) => t && t.length >= 3))];
+  const achados = new Map();
+  for (const p of sugestoes.filter((x) => x.score >= 45)) achados.set(String(p.id), p);
+  for (const lista of await Promise.all(termos.map((t) => searchProducts(s, t, 'part').catch(() => [])))) {
+    for (const p of lista) if (!achados.has(String(p.id))) achados.set(String(p.id), p);
   }
-  return { situacao, produto, sugestoes };
+  const candidatos = [...achados.values()]
+    .map((p) => ({ ...p, sim: semelhanca(descricao, p.nome) + ((p.score || 0) >= 85 ? 1 : 0) }))
+    .filter((p) => p.sim >= 0.3).sort((a, b) => b.sim - a.sim).slice(0, 8);
+  const vizinhos = (await emParalelo(candidatos, 4, (p) => getPartDetail(s, p.id).catch(() => null)))
+    .map((d, k) => d && d.ativo !== false ? { ...d, score: candidatos[k].score } : null).filter(Boolean);
+  const voto = votarClassificacao(descricao, vizinhos, L.learnedClass(it.ncm), gruposPecas);
+  let set = voto.set;
+  if (!set.selected) {
+    const pal = await porPalavras(descricao, 'set');
+    const ids = new Set(set.options.map((o) => String(o.id)));
+    set = { selected: null, options: [...set.options, ...pal.options.filter((o) => !ids.has(String(o.id)))].slice(0, 8) };
+  }
+  return { set: { selected: set.selected, options: set.options }, group: { selected: voto.group.selected, options: voto.group.options }, vizinhos: vizinhos.length };
 }
 
 export async function previewPecas(s, file) {
@@ -227,27 +284,34 @@ export async function previewPecas(s, file) {
   }
 
   const classificar = createClassifier({ setItems: t => searchSetItems(s,t), groups: t => searchGroups(s,t), services: t => searchProducts(s,t,'service') });
-  const itens = [];
-  for (const it of nf.items) {
+  let gruposPecas = null;
+  const grupos = async () => (gruposPecas ??= await searchGroups(s, '').then((g) => g.filter((x) => /PECA/.test(norm(x.tipo)))).catch(() => []));
+  const itens = await emParalelo(nf.items, 3, async (it) => {
     const m = await matchItem(s, nf.emitente.cnpj, it);
     const unidade = await matchUnit(s, it.unidade).catch(() => null);
-    const descricao = it.nomeLimpo || it.descricao;
-    const classificacao = m.situacao === 'certo' ? null : {
-      set: await classificar(descricao, 'set'),
-      group: await classificar(descricao, 'group', [...new Set(m.sugestoes.filter(p => p.score >= 45).map(p => p.grupo).filter(Boolean))].slice(0,1)),
-    };
-    itens.push({
+    let classificacao = null;
+    if (m.situacao === 'certo') {
+      // aprende a classificação usada no ESL para este NCM (alimenta as peças novas parecidas)
+      getPartDetail(s, m.produto.id).then((d) => L.learnClass(it.ncm, d.id, d)).catch(() => {});
+    } else {
+      classificacao = await classificarPecaNova(s, it, m.sugestoes, await grupos(), classificar);
+    }
+    return {
       ...it, ...m, classificacao,
       novo: {
         code: it.cProd, name: it.nomeLimpo.toUpperCase().slice(0, 120), unitId: unidade?.id ?? null, unitText: unidade?.nome ?? it.unidade,
         comments: [it.ncm && `NCM ${it.ncm}`, it.ean && `EAN ${it.ean}`, `Cód. fornecedor ${it.cProd}`].filter(Boolean).join(' · '),
       },
-    });
-  }
+    };
+  });
 
   let veiculoSugerido = null;
   if (nf.placaNoTexto) veiculoSugerido = (await searchVehicles(s, nf.placaNoTexto).catch(() => []))[0] || null;
-  const osSugeridas = veiculoSugerido ? await searchServiceOrders(s, { term: veiculoSugerido.placa, status: 'pending' }).catch(() => []) : [];
+  let osSugeridas = nf.osNoTexto ? await searchServiceOrders(s, { term: nf.osNoTexto, status: 'all' }).catch(() => []) : [];
+  if (veiculoSugerido) {
+    const daPlaca = await searchServiceOrders(s, { term: veiculoSugerido.placa, status: 'pending' }).catch(() => []);
+    osSugeridas = [...new Map([...osSugeridas, ...daPlaca].map((o) => [o.id, o])).values()];
+  }
 
   const faltando = [!nf.numero && 'número', !nf.emitente.cnpj && 'CNPJ do fornecedor', !nf.emissao && 'data de emissão'].filter(Boolean);
   return {
@@ -338,6 +402,21 @@ export async function lancarPecas(s, payload, { commit, loteId = null }) {
   }
   p('Duplicidade do XML', true, dup.retomavel ? 'Processamento anterior incompleto encontrado — retomando.' : 'Nota ainda não lançada no ESL.');
 
+  // OS escolhida: confere ANTES de qualquer gravação — antes a entrada era feita e só depois descobria que a OS estava
+  // finalizada/entregue, deixando a nota com entrada e sem OS/baixa.
+  const osRegistrada = L.get(key)?.etapas?.os?.id;
+  if (os.modo === 'existente' && !osRegistrada) {
+    const alvo = await getServiceOrder(s, os.id).catch(() => null);
+    if (!alvo) return { ok: false, etapa: 'OS', error: `OS id ${os.id} não encontrada no ESL.`, passos };
+    if (alvo.status !== 'pending' || alvo.podeEditar === false) {
+      return { ok: false, etapa: 'OS', error: `A OS ${alvo.numero} (${alvo.placa || 'sem placa'}) está "${alvo.statusTexto}" — o ESL só aceita peças em OS pendente. Nada foi gravado: escolha uma OS pendente ou autorize OS nova.`, passos };
+    }
+    const placaPedida = String(os.placa || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (placaPedida && placaPedida !== String(alvo.placa || '').toUpperCase().replace(/[^A-Z0-9]/g, '')) {
+      return { ok: false, etapa: 'OS', error: `A OS ${alvo.numero} é da placa ${alvo.placa}, não ${placaPedida}. Nada foi gravado.`, passos };
+    }
+  }
+
   L.begin(key, { ...(completar ? { complementoOsBaixa: true } : {}), tipo: 'pecas', numero: nf.numero, serie: nf.serie, chave: nf.chave, fornecedor: fornecedor.nome, cnpj: onlyDigits(nf.emitente.cnpj), valor: nf.valorNota, usuario: s.email });
   L.marcarLote(key, loteId);
   if (dup.refazer) {
@@ -397,6 +476,8 @@ export async function lancarPecas(s, payload, { commit, loteId = null }) {
         const conf = (await searchProducts(s, n.code, 'part')).find((x) => String(x.id) === String(id));
         produtos[it.nItem] = { id, text: conf?.text || `${n.code} - ${n.name}` };
         itensRes(it).cadastro = { ok: true, msg: `cadastrada: ${produtos[it.nItem].text}` };
+        const ncm = (String(n.comments || '').match(/NCM\s*(\d{8})/) || [])[1] || it.ncm;
+        L.learnClass(ncm, id, { set: { id: n.setItemId, text: n.setItemText }, group: { id: n.groupId, text: n.groupText } });
         p(`Cadastro item ${it.nItem}`, true, `Peça ${produtos[it.nItem].text} cadastrada.`);
       }
       L.step(key, 'cadastros', { produtos });
@@ -841,20 +922,16 @@ export async function lancarPecas(s, payload, { commit, loteId = null }) {
       L.step(key, 'baixa', { withdrawalId: wId, itensOk: [] });
     }
     const bOk = new Set(E().baixa?.itensOk || []);
-    // confere o que JÁ está na saída (o histórico pode ter ficado para trás se o processo caiu no meio)
+    const codigoBaixa = (it) => norm(it.acao === 'cadastrar' ? it.novo.code : String(produtos[it.nItem].text || '').split(' - ')[0]);
+    const casaBaixa = (lista, it) => {
+      const j = lista.findIndex((m) => norm(m.codigo) === codigoBaixa(it) && Math.abs(m.quantidade - Number(it.quantidade)) < 0.001);
+      return j >= 0 ? lista.splice(j, 1)[0] : null;
+    };
+    // o que JÁ está na saída no ESL manda (o histórico pode ter ficado para trás, ou dizer "feito" sem o ESL ter gravado)
     const naBaixa = await withdrawalMovements(s, wId).catch(() => []);
     for (const it of itens) {
-      if (bOk.has(it.nItem)) {
-        const i = naBaixa.findIndex((m) => norm(m.codigo) === norm(String(produtos[it.nItem].text || '').split(' - ')[0]) && Math.abs(m.quantidade - Number(it.quantidade)) < 0.001);
-        if (i >= 0) naBaixa.splice(i, 1);
-        continue;
-      }
-      const cod = norm(it.acao === 'cadastrar' ? it.novo.code : String(produtos[it.nItem].text || '').split(' - ')[0]);
-      const j = naBaixa.findIndex((m) => norm(m.codigo) === cod && Math.abs(m.quantidade - Number(it.quantidade)) < 0.001);
-      if (j >= 0) {
-        naBaixa.splice(j, 1);
+      if (casaBaixa(naBaixa, it)) {
         bOk.add(it.nItem);
-        L.step(key, 'baixa', { itensOk: [...bOk] });
         continue;
       }
       ctx(s.page, `NF ${nf.numero} · baixa · item ${it.nItem} (${it.cProd})`);
@@ -862,10 +939,21 @@ export async function lancarPecas(s, payload, { commit, loteId = null }) {
       bOk.add(it.nItem);
       L.step(key, 'baixa', { itensOk: [...bOk] });
     }
-    const wm = await withdrawalMovements(s, wId);
+    L.step(key, 'baixa', { itensOk: [...bOk] });
+    // conferência item a item (antes só contava linhas: um item a mais escondia um item faltando)
+    let wm = [];
+    let faltamBaixa = itens;
+    for (let t = 0; t < 6 && faltamBaixa.length; t++) {
+      if (t) await new Promise((ok) => setTimeout(ok, 1500));
+      wm = await withdrawalMovements(s, wId);
+      const pool = [...wm];
+      faltamBaixa = itens.filter((it) => !casaBaixa(pool, it));
+    }
     const qBaixa = wm.reduce((a, m) => a + m.quantidade, 0);
-    const baixaConfere = wm.length >= itens.length && Math.abs(qBaixa - qEsp) < 0.001;
-    if (!baixaConfere) throw Object.assign(new Error(`Baixa não confere: esperado ${itens.length} itens/${qEsp} un; no ESL ${wm.length}/${qBaixa}.`), { etapa: 'Baixa no estoque' });
+    if (faltamBaixa.length) {
+      L.step(key, 'baixa', { itensOk: itens.filter((it) => !faltamBaixa.includes(it)).map((it) => it.nItem) });
+      throw Object.assign(new Error(`Baixa não confere: faltam na saída de peças id ${wId} ${faltamBaixa.map((it) => `item ${it.nItem} (${it.cProd} × ${it.quantidade})`).join(', ')}. Lance de novo para completar (o que já saiu não é repetido).`), { etapa: 'Baixa no estoque' });
+    }
     L.step(key, 'baixa', { ok: true });
     p('Baixa no estoque', true, `Saída de peças id ${wId}: ${wm.length} item(ns), ${qBaixa} un.`);
 

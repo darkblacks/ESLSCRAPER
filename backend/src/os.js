@@ -16,8 +16,10 @@ const WS = `${FSO}[fleet_service_order_workshop_attributes]`;
 
 /** OS abertas (pendentes) do mesmo veículo — para alertar duplicidade antes de criar outra. */
 export async function openOrdersForVehicle(s, plate) {
-  if (!plate) return [];
-  return (await searchServiceOrders(s, { term: plate, status: 'pending' })).filter((o) => String(o.placa || '').toUpperCase() === String(plate).toUpperCase());
+  const pl = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!pl(plate)) return [];
+  // compara sem hífen/espaço: "ABC-1D23" e "ABC1D23" são a mesma placa (antes não casava e criava OS duplicada)
+  return (await searchServiceOrders(s, { term: pl(plate), status: 'pending' })).filter((o) => pl(o.placa) === pl(plate));
 }
 
 /**

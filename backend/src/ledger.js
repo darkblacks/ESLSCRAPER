@@ -180,3 +180,22 @@ export function learnService(cnpj, data) {
   m[onlyDigits(cnpj)] = { ...data, em: new Date().toISOString() };
   write(SVC_FILE, m);
 }
+
+/* NCM → classificação (conjunto/item e grupo) das peças do ESL já vistas com esse NCM.
+   Uma entrada por peça (idempotente: abrir a mesma nota várias vezes não infla a contagem). */
+const CLASS_FILE = path.join(DATA_DIR, 'classificacao-ncm.json'); // ncm -> { [productId]: { set:{id,text}, group:{id,text}, em } }
+const ncmKey = (ncm) => onlyDigits(ncm).slice(0, 8);
+export function learnedClass(ncm) {
+  const k = ncmKey(ncm);
+  if (k.length < 4) return [];
+  return Object.values(read(CLASS_FILE)[k] || {});
+}
+export function learnClass(ncm, productId, { set, group } = {}) {
+  const k = ncmKey(ncm);
+  if (k.length < 4 || !productId || (!set?.id && !group?.id)) return;
+  const m = read(CLASS_FILE);
+  const atual = m[k]?.[productId];
+  if (atual && String(atual.set?.id) === String(set?.id) && String(atual.group?.id) === String(group?.id)) return;
+  (m[k] ||= {})[productId] = { set: set?.id ? { id: set.id, text: set.text } : null, group: group?.id ? { id: group.id, text: group.text } : null, em: new Date().toISOString() };
+  write(CLASS_FILE, m);
+}

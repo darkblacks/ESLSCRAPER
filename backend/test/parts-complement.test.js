@@ -22,7 +22,7 @@ function fixture({ complete = false, divergent = false } = {}) {
   const s = { email: 'teste', context: { request: { get: async (url) => {
     calls.push(url);
     const p = new URL(url).pathname;
-    const result = p === '/storage/invoices/55/movements' ? [{ id: 1, purchase_product_id: 7, purchase_product_code: 'X', amount: 1, unitary_value: divergent ? 1 : 640, total_value: divergent ? 1 : 640, locale: 'Peças' }] : p === '/storage/invoice/products/55.json' ? { invoice_type: 'order' } : [];
+    const result = p === '/storage/invoices/55/movements' ? [{ id: 1, purchase_product_id: 7, purchase_product_code: 'X', amount: 1, unitary_value: divergent ? 1 : 640, total_value: divergent ? 1 : 640, locale: 'Peças' }] : p === '/storage/invoice/products/55.json' ? { invoice_type: 'order' } : p === '/fleet/service_orders/44.json' ? { id: 44, sequence_code: 1, status: 'pending', vehicle: { license_plate: 'ABC1D23' } } : [];
     return { url: () => url, text: async () => JSON.stringify(result), status: () => 200 };
   } } } };
   return { nf, key, s, calls };

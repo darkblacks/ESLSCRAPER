@@ -2,6 +2,31 @@
 
 _Última atualização: 25/11/2026 (implantação do backend na VPS Foxya)._
 
+## 02/12/2026 — Lançamento em massa com menos conferência manual
+
+Só backend (frontend intacto: os contratos do preview foram mantidos, o `hydrate` já usa `classificacao.*.selected`).
+
+- **Casamento de peças** (`pontuarPeca`/`decidirPeca` em `lancamento-pecas.js`): código idêntico 100, código-base 92,
+  EAN 90, OEM 85 (prefixo de até 2 letras, ex. `A9584770015`). Um único código ≥ 90 vence o OEM parecido — antes o XML de
+  exemplo (VA32634-143) caía em "dúvida" porque achava `VA32634` (95) e `A9584770015` (85) ao mesmo tempo.
+- **Classificação de peça nova pelas peças já cadastradas**: busca peças de nome parecido, lê o cadastro de cada uma
+  (`GET /purchase/product/parts/:id.json` → `fleet_set_item.name_with_set`, `purchase_group`, conferido no ESL) e vota
+  (`votarClassificacao` em `classificacao.js`). Mesmo substantivo obrigatório (1ª palavra), maioria ≥ 60%. Soma o
+  aprendido por NCM (`data/classificacao-ncm.json`, uma entrada por peça; alimentado na prévia pelas peças "certas" e no
+  cadastro). Grupo: voto; senão grupo de tipo Peças com o tema (CORREIA) ou o "PEÇAS". Sem maioria: fica para conferir,
+  com as opções já listadas. Conferido só leitura no ESL: filtro separador → MOTOR - FILTROS; amortecedor →
+  Suspensão - Amortecedores; rolamento de roda → RODAS - ROLAMENTO; correia poly-v → conferir (votos divididos).
+- **Placa e OS no XML**: `placaEm`/`osEm` (nfe.js) leem infCpl, obsCont, compra/xPed, det/infAdProd e prod/xPed;
+  placa rotulada ("PLACA", "VEIC") tem prioridade. Prévia de peças agora traz a OS citada (`nf.osNoTexto`).
+- **Bugs**: OS existente finalizada/entregue ou de outra placa é recusada ANTES do cadastro/entrada (antes deixava a nota
+  com entrada e sem OS/baixa); baixa conferida item a item com o ESL como verdade (antes só contava linhas e confiava no
+  histórico); `openOrdersForVehicle` compara placa sem hífen (evita OS duplicada); serviço sem correspondência clara usa o
+  conjunto/serviço já usado com o prestador; prévia de peças processa 3 itens por vez.
+- Reabrir OS finalizada: a tela de OS entregue (ex. 3516) só tem "Imprimir" em Ações — não há caminho mapeado; continua
+  pedindo OS pendente ou OS nova.
+- Testes: `test/automacao.test.js` (8 testes, ESL falso só leitura). Suíte: 64/64.
+- **Ainda não rodado com gravação.**
+
 ## 26/11/2026 — Impressão dos pedidos de compra + ID do lote
 
 - **ID do lote** `LOTE-AAAAMMDD-XXXX` criado a cada envio (`L.novoLoteId`, em `startBatch` e nas rotas de lançamento

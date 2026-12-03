@@ -149,6 +149,25 @@ export async function searchProducts(s, term, kind) {
     }));
 }
 
+/**
+ * Cadastro de uma peça (/purchase/product/parts/:id.json, conferido em 02/12/2026): traz a classificação já usada —
+ * fleet_set_item { id, name_with_set } e purchase_group { id, name }. Cache por sessão (só leitura).
+ */
+const partCache = new WeakMap();
+export async function getPartDetail(s, id) {
+  if (!partCache.has(s)) partCache.set(s, new Map());
+  const c = partCache.get(s);
+  if (!c.has(String(id))) {
+    c.set(String(id), apiGet(s, `/purchase/product/parts/${id}.json`).then((d) => ({
+      id: d.id, codigo: d.code, nome: d.name, ativo: d.active !== false,
+      set: d.fleet_set_item?.id ? { id: d.fleet_set_item.id, text: d.fleet_set_item.name_with_set || d.fleet_set_item.name } : null,
+      group: d.purchase_group?.id ? { id: d.purchase_group.id, text: d.purchase_group.name } : null,
+      unidade: d.purchase_measurement_unit?.id ? { id: d.purchase_measurement_unit.id, text: d.purchase_measurement_unit.name } : null,
+    })).catch((e) => { c.delete(String(id)); throw e; }));
+  }
+  return c.get(String(id));
+}
+
 export async function searchWarehouses(s, term = '') {
   const list = await apiGet(s, `/purchase/warehouses?term=${enc(term)}`);
   return arr(list).map((w) => ({ id: w.id, nome: w.name, tipo: w.warehouse_type, saldo: w.current_amount_in_warehouse }));

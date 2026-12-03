@@ -74,6 +74,12 @@ export async function previewServico(s, file) {
   const classificar = createClassifier({ setItems: t => searchSetItems(s,t), groups: t => searchGroups(s,t), services: t => searchProducts(s,t,'service') });
   const [set, service] = await Promise.all([classificar(descricao,'set'), classificar(descricao,'service')]);
   const aprendido = L.learnedService(doc.prestador.cnpj);
+  // sem correspondência clara na descrição: usa a classificação já usada nas notas anteriores deste prestador
+  const comAprendido = (r, a, sub) => (r.selected || !a?.id ? r : { ...r, selected: { ...a, score: 60, sub } });
+  if (aprendido) {
+    Object.assign(set, comAprendido(set, aprendido.setItem, 'Usado nas notas anteriores deste prestador'));
+    Object.assign(service, comAprendido(service, aprendido.produto, 'Usado nas notas anteriores deste prestador'));
+  }
   return { arquivo: file.name, ok: true, doc, fornecedor, duplicidade: dup, veiculoSugerido, osSugeridas, servicosSugeridos: service.options, classificacao: { set, service }, aprendido };
 }
 

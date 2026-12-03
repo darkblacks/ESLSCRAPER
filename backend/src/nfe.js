@@ -16,6 +16,25 @@ function oemFromDescription(desc) {
   return m ? { oem: m[1].replace(/[.\-\/]/g, ''), name: m[2].trim() } : { oem: null, name: String(desc || '').trim() };
 }
 
+const PLACA = '([A-Z]{3})[\\s-]?(\\d[A-Z0-9]\\d{2})';
+/**
+ * Placa citada no texto da NF. Prefere a que vem depois de "PLACA"/"VEICULO"/"VEIC."; sem isso, a primeira que
+ * aparece isolada (evita pegar pedaço de código ou CEP). Devolve sem hífen ("ABC1D23") ou null.
+ */
+export function placaEm(texto) {
+  const t = String(texto || '').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const rotulada = t.match(new RegExp(`(?:PLACA|PL\\.|VEICULO|VEIC\\.?)\\s*[:\\-–]?\\s*${PLACA}\\b`));
+  if (rotulada) return rotulada[1] + rotulada[2];
+  const solta = t.match(new RegExp(`(?:^|[^A-Z0-9])${PLACA}(?![A-Z0-9])`));
+  return solta ? solta[1] + solta[2] : null;
+}
+/** Nº da OS citado no texto ("OS 1234", "O.S.: 1234", "ORDEM DE SERVICO 1234"). */
+export function osEm(texto) {
+  const t = String(texto || '').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const m = t.match(/(?:^|[^A-Z])(?:O\.?\s?S\.?|ORDEM DE SERVICO)\s*(?:N[O°º.]*)?\s*[:\-–]?\s*(\d{1,7})\b/);
+  return m ? m[1] : null;
+}
+
 export function parseNfe(xml) {
   const doc = parser.parse(xml);
   const proc = doc.nfeProc || doc;
@@ -52,7 +71,13 @@ export function parseNfe(xml) {
   });
 
   const tot = inf.total?.ICMSTot || {};
-  const infCpl = inf.infAdic?.infCpl || '';
+  const infCpl = String(inf.infAdic?.infCpl || '');
+  const pistas = [
+    infCpl,
+    ...(inf.infAdic?.obsCont || []).map((o) => `${o['@xCampo'] || ''} ${o.xTexto || ''}`),
+    inf.compra?.xPed, inf.compra?.xCont,
+    ...(inf.det || []).flatMap((d) => [d.infAdProd, d.prod?.xPed]),
+  ].filter((x) => x != null && x !== '').map(String).join(' \n ');
   return {
     chave,
     numero: String(inf.ide.nNF),
@@ -76,9 +101,11 @@ export function parseNfe(xml) {
     vencimentos: (inf.cobr?.dup || []).map((d) => ({ numero: d.nDup, vencimento: d.dVenc, valor: num(d.vDup) })),
     pagamentos: (inf.pag?.detPag || []).map((d) => ({ tipo: d.tPag != null ? String(d.tPag).padStart(2, '0') : null, indicador: d.indPag != null ? String(d.indPag) : null, valor: num(d.vPag) })),
     infoComplementar: infCpl,
-    // Pistas que às vezes vêm no texto livre (pedido, placa)
+    // Pistas que às vezes vêm no texto livre (pedido, placa, OS): infCpl, observações do contribuinte, pedido do
+    // comprador (xPed) e informação adicional de cada item (infAdProd)
     pedidoNoTexto: (infCpl.match(/PEDIDO:\s*([A-Z0-9\-]+)/i) || [])[1] || null,
-    placaNoTexto: (infCpl.toUpperCase().match(/\b([A-Z]{3}-?\d[A-Z0-9]\d{2})\b/) || [])[1]?.replace('-', '') || null,
+    placaNoTexto: placaEm(pistas),
+    osNoTexto: osEm(pistas),
     items,
   };
 }
