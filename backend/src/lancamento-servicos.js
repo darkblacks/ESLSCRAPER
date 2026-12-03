@@ -7,7 +7,7 @@ import { parseServiceXml } from './nfse.js';
 import {
   findPersonByDocument, findStorageInvoices, searchVehicles, searchServiceOrders, getServiceOrder, searchProducts, searchSetItems, searchGroups,
 } from './lookups.js';
-import { createServiceOrder, addServiceToOrder, openOrdersForVehicle, orderScreenshot } from './os.js';
+import { createServiceOrder, addServiceToOrder, openOrdersForVehicle, orderScreenshot, fecharServiceOrder } from './os.js';
 
 const onlyDigits = (s) => String(s || '').replace(/\D/g, '');
 const money = (n) => Number(n || 0).toFixed(2);
@@ -155,7 +155,7 @@ export async function lancarServico(s, payload, { commit, loteId = null }) {
       ctx(s.page, `NFS-e ${doc.numero} · criando OS`);
       osId = await createServiceOrder(s, {
         workshopType: 'outsourced', corporationId: os.corporationId, corporationText: os.corporationText,
-        vehicleId: os.vehicleId, vehicleText: os.vehicleText, odometer: os.odometer, maintenanceType: os.maintenanceType,
+        vehicleId: os.vehicleId, vehicleText: os.vehicleText, placa: os.placa, odometer: os.odometer, maintenanceType: os.maintenanceType, autoKm: os.autoKm, kmVeiculo: os.kmVeiculo,
         date: os.date, time: os.time, description: os.description || `Serviço NFS-e ${doc.numero} - ${fornecedor.nome}`,
         oficinaId: fornecedor.id, oficinaText: fornecedor.nome, receptionResponsible: os.receptionResponsible,
         comments: `NFS-e ${doc.numero} - ${fornecedor.nome} ${mk}`,
@@ -208,6 +208,14 @@ export async function lancarServico(s, payload, { commit, loteId = null }) {
     p('Conferência', confere, confere
       ? `${gravados.length} serviço(s) na OS ${fim.numero}, total R$ ${money(totalGravado)}.`
       : `Esperado ${servicos.length} serviço(s) / R$ ${money(esperado)}; encontrado ${gravados.length} / R$ ${money(totalGravado)}. Confira a OS.`);
+
+    // fechamento (término/entrega = agora), quando pedido — só depois de conferido
+    if (confere && payload.fecharOs) {
+      ctx(s.page, `NFS-e ${doc.numero} · fechando OS ${fim.numero}`);
+      const f = await fecharServiceOrder(s, osId, { quemRetirou: os.receptionResponsible || payload.quemRetirou || '' }).catch((e) => ({ ok: false, erro: e.message }));
+      L.step(key, 'fechamento', { ok: f.ok, status: f.status });
+      p('Fechamento da OS', f.ok, f.ok ? `OS ${fim.numero} fechada (${f.status}).` : `OS ${fim.numero} não fechou: ${f.erro || f.status}. Feche à mão.`);
+    }
 
     // 8) e 9) Resultado + histórico
     if (confere && servicos[0]) {

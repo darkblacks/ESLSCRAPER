@@ -36,7 +36,7 @@ async function resolveOs(s, os) {
   if (rawKm != null && String(rawKm).trim() && km === null) return { erro: 'Hodômetro inválido para ' + placa + '.' };
   // Vazio: deixa o formulário ESL preencher ou exigir o valor.
   return {
-    os: { ...os.nova, modo: 'nova', vehicleId: v.id, vehicleText: v.placa, placa: v.placa, odometer: km, confirmarMesmoVeiculo: novaForcada },
+    os: { ...os.nova, modo: 'nova', vehicleId: v.id, vehicleText: v.placa, placa: v.placa, odometer: km, kmVeiculo: v.hodometro, confirmarMesmoVeiculo: novaForcada },
     info: `nova OS para ${placa}`,
   };
 }

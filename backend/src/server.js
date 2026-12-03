@@ -14,6 +14,7 @@ import * as IMP from './impressao.js';
 import { previewServico, lancarServico } from './lancamento-servicos.js';
 import { previewPecas, lancarPecas } from './lancamento-pecas.js';
 import { startBatch, getBatch, cancelBatch, getTelas, listBatches } from './lote.js';
+import { resolverComando } from './comando.js';
 import * as C from './config.js';
 import { listSessions, shutdown } from './esl.js';
 import { buscarXml } from './meudanfe.js';
@@ -289,6 +290,36 @@ app.post('/api/xml/pecas/preview', requireSession, wrap(async (req, res) => {
 
 app.post('/api/xml/pecas/lancar', requireSession, wrap(async (req, res) => {
   res.json(await lancarPecas(req.esl, req.body || {}, { commit: commitOn(), loteId: LEDGER.novoLoteId() }));
+}));
+
+// Comando de texto ESL1 (notas lidas de foto/PDF): prévia = resolve tudo no ESL sem gravar; lançar = um lote por nota
+// (até 4 ao mesmo tempo pelo agendador; notas da mesma placa ficam em fila). Formato em COMANDO.md.
+app.post('/api/comando/previa', requireSession, wrap(async (req, res) => {
+  try {
+    res.json({ ok: true, ...(await resolverComando(req.esl, req.body?.texto)) });
+  } catch (e) {
+    if (e.status === 401) throw e;
+    res.status(400).json({ ok: false, error: e.message });
+  }
+}));
+app.post('/api/comando/lancar', requireSession, wrap(async (req, res) => {
+  if (!commitOn()) return res.status(403).json({ error: 'Gravação desativada (ligue "gravação" no /admin ou ALLOW_COMMIT=true no .env).' });
+  let r;
+  try {
+    r = await resolverComando(req.esl, req.body?.texto);
+  } catch (e) {
+    if (e.status === 401) throw e;
+    return res.status(400).json({ ok: false, error: e.message });
+  }
+  const so = Array.isArray(req.body?.refs) && req.body.refs.length ? new Set(req.body.refs) : null;
+  const lotes = [];
+  for (const x of r.notas) {
+    if (x.pendencias.length || !x.payload || (so && !so.has(x.ref))) continue;
+    const tipo = x.tipo === 'pecas' ? 'pecas' : 'servicos';
+    const job = startBatch(req.esl, tipo, [{ ref: x.ref, tipo, payload: x.payload }], { commit: commitOn(), nome: `Comando · ${x.resumo.numero} · ${x.resumo.placa || ''}`.slice(0, 100) });
+    lotes.push({ ref: x.ref, id: job.id, loteId: job.loteId });
+  }
+  res.json({ ok: true, lotes, notas: r.notas.map(({ payload, ...x }) => x) });
 }));
 
 // Lote: { tipo: 'servicos'|'pecas', notas: [ { ref, payload } ] } → { id } ; progresso em GET /api/xml/lote/:id

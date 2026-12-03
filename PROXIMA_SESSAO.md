@@ -2,6 +2,20 @@
 
 _Última atualização: 25/11/2026 (implantação do backend na VPS Foxya)._
 
+## 03/12/2026 — Comando ESL1 (notas por foto) + hodômetro automático + fechamento da OS
+
+- Aba **Comando (fotos)** (padrão ao abrir) e `src/comando.js`: o Claude lê fotos/PDF e devolve um texto `ESL1 {…}`
+  (skill notas-para-esl); o backend resolve fornecedor (CNPJ com até 2 dígitos errados + nome), placa, filial (pelo
+  destinatário), almoxarifado (`PEÇAS <sufixo>`), Eduardo (responsável/solicitante), peças (código) e classificação,
+  e lança **um lote por nota** (até 4 em paralelo). Travas: itens que não somam a nota, NFS-e já em OS da placa.
+- `createServiceOrder` com `autoKm`: usa o limite que o ESL indica (abastecimento/manifesto) e salva de novo, até 8×.
+- `fecharServiceOrder`: previsão/término/entrega = agora, quem retirou = responsável (payload `fecharOs`).
+- Casamento de código: prefixo de 1–2 caracteres no código do fornecedor ("8452721" → "18452721") e código citado no
+  nome da peça ("JUNTA DA DESCARGA 033-2805") contam como certo. Cadastro com nome repetido → nome + código.
+- 02–03/12 lançadas à mão (pelo Claude no navegador, mesmo caminho): OS 3680–3688, pedidos 4165/4166, entradas
+  145086/145087, baixas 123505/123506 — não estão no histórico do backend, mas a duplicidade as reconhece pelos comentários.
+- Testes: `test/comando.test.js`. Suíte 68/68. **Ainda não rodado com gravação pelo backend.**
+
 ## 02/12/2026 — Lançamento em massa com menos conferência manual
 
 Só backend (frontend intacto: os contratos do preview foram mantidos, o `hydrate` já usa `classificacao.*.selected`).

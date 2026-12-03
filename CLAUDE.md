@@ -31,6 +31,7 @@ Automação do ESL Cloud da Transmassa (`https://transmassa.eslcloud.com.br`) vi
 | `src/esl.js` | sessões Playwright (1 contexto/página por usuário), login + código 2FA, keep-alive, `shutdown()` |
 | `src/lancamento-servicos.js` | aba XML de Serviços (OS + serviço; **não movimenta estoque**) |
 | `src/lancamento-pecas.js` | aba XML de Peças (cadastro de peça, entrada no estoque, OS, baixa) |
+| `src/comando.js` | comando de texto **ESL1** (notas lidas de foto/PDF) → resolve no ESL → um lote por nota (até 4 juntos). Formato em `COMANDO.md` |
 | `src/lote.js` | lotes em memória, pausa quando o login cai, 2ª passada automática para erros retomáveis |
 | `src/ledger.js` | histórico `data/lancamentos-xml.json` com checkpoint por etapa (duplicidade + retomada), de-paras |
 | `src/nfe.js`, `src/nfse.js` | parsing de XML (NF-e 4.00; NFS-e Nacional/ABRASF/Paulistana) |

@@ -15,7 +15,7 @@ import {
 import { createPart, createStorageInvoice, linkOrderItem, linkOrderItemRapido, createPurchaseOrder, updatePurchaseOrderHeader, addPurchaseOrderItem, createStorageInvoiceFromOrder, setStorageInvoiceComments, addStorageMovement, setStorageInvoiceTotals, deleteStorageMovement, excluirItemEntrada, createWithdrawal, addWithdrawalItem, pageShot, appendStorageInvoiceComment } from './estoque.js';
 import { ctx } from './ui.js';
 import { registrarImpressao } from './impressao.js';
-import { createServiceOrder, addPartToOrder, openOrdersForVehicle } from './os.js';
+import { createServiceOrder, addPartToOrder, openOrdersForVehicle, fecharServiceOrder } from './os.js';
 
 const onlyDigits = (s) => String(s || '').replace(/\D/g, '');
 const money = (n) => Number(n || 0).toFixed(2);
@@ -189,6 +189,11 @@ export function pontuarPeca(item, p) {
   if (pc && item.cProdBase && norm(item.cProdBase) !== norm(item.cProd) && pc === norm(item.cProdBase)) return 92;
   if (pc && item.ean && pc === norm(item.ean)) return 90;
   if (pc && oem && (pc === oem || (pc.endsWith(oem) && pc.length - oem.length <= 2))) return 85;
+  // código do fornecedor com 1–2 caracteres de prefixo no ESL ("8452721" → "18452721")
+  const cp = norm(item.cProd);
+  if (pc && cp.length >= 5 && pc.endsWith(cp) && pc.length - cp.length <= 2) return 85;
+  // código do fornecedor citado no NOME da peça do ESL ("JUNTA DA DESCARGA 033-2805")
+  if (cp.length >= 5 && norm(p.nome).includes(cp)) return 88;
   if (pc && pc.length >= 5 && norm(item.descricao).includes(pc)) return 50;
   if (norm(p.nome) && norm(p.nome) === norm(item.nomeLimpo)) return 45;
   return 10;
@@ -209,14 +214,14 @@ export function decidirPeca(sugestoes, learned) {
   }
   const unico = top && empatados.length === 1;
   const segundo = sugestoes[1]?.score || 0;
-  if (unico && ((top.score >= 90 && segundo < 90) || (top.score === 85 && segundo < 85))) {
+  if (unico && ((top.score >= 90 && segundo < 90) || (top.score >= 85 && segundo < 85))) {
     return { situacao: 'certo', produto: { id: top.id, text: top.text, via: `código ${top.codigo}` } };
   }
   return { situacao: sugestoes.length ? 'duvida' : 'nenhum', produto: null };
 }
 
 /** Sugestões de peça para um item, com classificação: certo | duvida | nenhum. */
-async function matchItem(s, cnpj, item) {
+export async function matchItem(s, cnpj, item) {
   const learned = L.learnedPart(onlyDigits(cnpj), item.cProd);
   const terms = [...new Set([item.cProd, item.cProdBase, item.oem, item.ean, item.nomeLimpo.split(/\s+/).slice(0, 3).join(' ')].filter(Boolean))];
   const seen = new Map();
@@ -246,7 +251,7 @@ async function emParalelo(lista, n, fn) {
  * lê o conjunto/item e o grupo de cada uma e vota; soma o aprendido por NCM. Sem maioria clara, cai na classificação
  * por palavras (catálogo de conjuntos/itens) e deixa para conferir.
  */
-async function classificarPecaNova(s, it, sugestoes, gruposPecas, porPalavras) {
+export async function classificarPecaNova(s, it, sugestoes, gruposPecas, porPalavras) {
   const descricao = it.nomeLimpo || it.descricao;
   const palavras = String(descricao).toUpperCase().split(/[^A-Z0-9À-Ú]+/).filter((w) => w.length >= 3 && !/^\d+$/.test(w));
   const termos = [...new Set([palavras.slice(0, 3).join(' '), palavras.slice(0, 2).join(' '), palavras[0] && palavras[2] && `${palavras[0]} ${palavras[2]}`, palavras[0]].filter((t) => t && t.length >= 3))];
@@ -472,7 +477,16 @@ export async function lancarPecas(s, payload, { commit, loteId = null }) {
         itensRes(it).cadastro = { ok: true, msg: `já existia: ${exist.text}` };
         p(`Cadastro item ${it.nItem}`, true, `Peça ${exist.text} já existia — usada sem duplicar.`);
       } else {
-        const id = await createPart(s, { ...n, supplierId: fornecedor.id, supplierText: fornecedor.nome, supplierCode: it.cProd, homologationDate: payload.date });
+        let id;
+        try {
+          id = await createPart(s, { ...n, supplierId: fornecedor.id, supplierText: fornecedor.nome, supplierCode: it.cProd, homologationDate: payload.date });
+        } catch (e) {
+          // o ESL não aceita nome repetido: cadastra com o código no fim do nome (ex.: "ASQ JUNTA 033-0211")
+          if (!/nome[^]*j[aá] est[aá] em uso|j[aá] est[aá] em uso/i.test([e.message, ...(e.formErrors || [])].join(' ')) || norm(n.name).endsWith(norm(n.code))) throw e;
+          n.name = `${n.name} ${n.code}`.slice(0, 120);
+          id = await createPart(s, { ...n, supplierId: fornecedor.id, supplierText: fornecedor.nome, supplierCode: it.cProd, homologationDate: payload.date });
+          p(`Cadastro item ${it.nItem}`, true, `Nome já existia no ESL com outro código — cadastrada como "${n.name}".`);
+        }
         const conf = (await searchProducts(s, n.code, 'part')).find((x) => String(x.id) === String(id));
         produtos[it.nItem] = { id, text: conf?.text || `${n.code} - ${n.name}` };
         itensRes(it).cadastro = { ok: true, msg: `cadastrada: ${produtos[it.nItem].text}` };
@@ -957,6 +971,12 @@ export async function lancarPecas(s, payload, { commit, loteId = null }) {
     L.step(key, 'baixa', { ok: true });
     p('Baixa no estoque', true, `Saída de peças id ${wId}: ${wm.length} item(ns), ${qBaixa} un.`);
 
+    if (payload.fecharOs) {
+      ctx(s.page, `NF ${nf.numero} · fechando OS ${osInfo.numero}`);
+      const f = await fecharServiceOrder(s, osId, { quemRetirou: os.receptionResponsible || baixa.employeeText || '' }).catch((e) => ({ ok: false, erro: e.message }));
+      L.step(key, 'fechamento', { ok: f.ok, status: f.status });
+      p('Fechamento da OS', f.ok, f.ok ? `OS ${osInfo.numero} fechada (${f.status}).` : `OS ${osInfo.numero} não fechou: ${f.erro || f.status}. Feche à mão.`);
+    }
     ctx(s.page, `NF ${nf.numero} · PDF do pedido de compra`);
     const imp = await registrarImpressao(s, key);
     if (imp) p('Impressão do pedido', !!imp.ok, imp.ok ? `PDF do pedido ${imp.pedidoNumero || imp.pedidoId} salvo para impressão.` : `PDF do pedido não capturado: ${imp.erro}. Dá para gerar depois pelo Histórico.`);

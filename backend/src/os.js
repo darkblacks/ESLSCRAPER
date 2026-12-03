@@ -6,9 +6,9 @@
 //  modal #outsourced_workshop_service_modal: fleet_set_item_id*, status*, purchase_product_id* (serviço), labor_value, warranty_date, mileage_warranty, comments
 //  modal #workshop_part_modal: purchase_product_id*, quantity*, unitary_value, total_value, warranty_date, mileage_warranty, comments
 //  Obs.: peça lançada na OS NÃO movimenta estoque no ESL (o modal não tem almoxarifado) — baixa é feita em Saída de Peças.
-import { restricaoHodometro, mensagensHodometro } from './hodometro.js';
-import { withPage } from './esl.js';
-import { open, setSelect2, setText, saveMainForm, openTab, openModal, saveModal, brNum, shot } from './ui.js';
+import { restricaoHodometro, mensagensHodometro, acumularRestricoes, kmInteiro } from './hodometro.js';
+import { withPage, apiGet } from './esl.js';
+import { open, setSelect2, setText, saveMainForm, openTab, openModal, saveModal, brNum, shot, nowBr } from './ui.js';
 import { searchServiceOrders } from './lookups.js';
 
 const FSO = 'fleet_service_order';
@@ -43,24 +43,66 @@ export async function createServiceOrder(s, os) {
     await setText(page, `${WS}[reception_at_date]`, os.date);
     await setText(page, `${WS}[reception_at_time]`, os.time || '08:00');
     if (os.comments) await setText(page, `${WS}[comments]`, os.comments);
-    try {
-      return await saveMainForm(page, /\/fleet\/service_orders\/(\d+)\/edit/);
-    } catch (e) {
-      // O resumo de erros pode não estar entre os seletores genéricos de formErrors.
-      // Leia também o texto renderizado do formulário, sem fazer outra gravação.
-      const body = await page.locator('body').innerText({ timeout: 5000 }).catch(() => '');
-      const visiveis = mensagensHodometro(body);
-      const campo = await page.locator('[name="fleet_service_order[current_odometer]"]').evaluate(el => {
-        const group = el.closest('.form-group, .field_with_errors, .has-error');
-        return group?.innerText || '';
-      }).catch(() => '');
-      const erros = [...new Set([...(e.formErrors || []), ...visiveis, campo, e.message].filter(Boolean))].join('\n');
-      const correcao = restricaoHodometro(erros, os.odometer);
-      if (correcao) { e.hodometroCorrecao = { ...correcao, placa: os.placa || os.vehicleText || '', data: os.date, hora: os.time || '08:00' }; e.etapa = 'Hodômetro da OS'; if (correcao.limites.length) e.message = correcao.mensagem; }
-      e.screenshot = await shot(page);
-      throw e;
+    // Hodômetro automático (os.autoKm): começa pelo informado (ou o atual do veículo) e, se o ESL recusar por
+    // abastecimento/manifesto, usa o limite que ele mesmo indica e salva de novo (até 8 vezes) — sem perguntar.
+    let km = kmInteiro(os.odometer);
+    const tentativas = [];
+    let limites = null;
+    for (let t = 0; t < (os.autoKm ? 8 : 1); t++) {
+      try {
+        const id = await saveMainForm(page, /\/fleet\/service_orders\/(\d+)\/edit/);
+        if (tentativas.length) console.log(`[hodometro] OS salva com km ${km} após ${tentativas.length} ajuste(s)`);
+        return id;
+      } catch (e) {
+        const body = await page.locator('body').innerText({ timeout: 5000 }).catch(() => '');
+        const campo = await page.locator('[name="fleet_service_order[current_odometer]"]').evaluate(el => el.closest('.form-group, .field_with_errors, .has-error')?.innerText || '').catch(() => '');
+        const erros = [...new Set([...(e.formErrors || []), ...mensagensHodometro(body), campo, e.message].filter(Boolean))].join('\n');
+        const correcao = restricaoHodometro(erros, km);
+        const vazio = /hod[oô]metro[^\n]*\n?\s*n[aã]o pode ficar em branco/i.test(erros) || (/n[aã]o pode ficar em branco/i.test(campo));
+        let proximo = null;
+        if (os.autoKm && correcao?.limites?.length) {
+          limites = acumularRestricoes(limites, { ...correcao, placa: os.placa || os.vehicleText || '', data: os.date, hora: os.time || '08:00' });
+          if (!limites.conflitante) proximo = limites.sugestao ?? (limites.min ?? limites.max);
+        } else if (os.autoKm && vazio && kmInteiro(os.kmVeiculo) != null && km == null) {
+          proximo = kmInteiro(os.kmVeiculo);
+        }
+        if (proximo == null || proximo === km) {
+          if (correcao) { e.hodometroCorrecao = { ...(limites || correcao), placa: os.placa || os.vehicleText || '', data: os.date, hora: os.time || '08:00' }; e.etapa = 'Hodômetro da OS'; if (correcao.limites.length) e.message = (limites?.conflitante ? 'Restrições do ESL se contradizem: ' : '') + correcao.mensagem; }
+          e.screenshot = await shot(page);
+          throw e;
+        }
+        tentativas.push({ km, erro: correcao?.mensagem || 'em branco' });
+        km = proximo;
+        await setText(page, `${FSO}[current_odometer]`, km);
+      }
     }
+    throw Object.assign(new Error(`Hodômetro não aceito pelo ESL após ${tentativas.length} ajustes.`), { etapa: 'Hodômetro da OS' });
   });
+}
+
+/**
+ * Fecha a OS como no ESL à mão (data/hora atual "dando tab"): previsão, término e entrega = agora; quem retirou =
+ * responsável. Confere pelo JSON que o status mudou (finished/delivered).
+ */
+export async function fecharServiceOrder(s, osId, { quemRetirou = '' } = {}) {
+  const atual = await apiGet(s, `/fleet/service_orders/${osId}.json`);
+  if (atual.status !== 'pending') return { ok: true, status: atual.status, jaFechada: true };
+  await withPage(s, async (page) => {
+    await open(page, `/fleet/service_orders/${osId}/edit`);
+    const w = atual.fleet_service_order_workshop || {};
+    // na tela de edição o select2 da oficina às vezes vem vazio — reinjeta para não perder a oficina ao salvar
+    const vazio = await page.$eval(`[name="${WS}[person_id]"]`, (e) => !e.value).catch(() => false);
+    if (vazio && w.person_id) await setSelect2(page, `${WS}[person_id]`, w.person_id, w.person?.nickname || w.person?.name || String(w.person_id));
+    const { date, time } = nowBr();
+    for (const k of ['finish_prevision_at', 'finished_at', 'delivery_at']) {
+      await setText(page, `${WS}[${k}_date]`, date);
+      await setText(page, `${WS}[${k}_time]`, time);
+    }
+    if (quemRetirou) await setText(page, `${WS}[vehicle_took_by]`, quemRetirou);
+    await saveMainForm(page, /\/fleet\/service_orders\/(\d+)\/edit/).catch(() => null); // a conferência abaixo decide
+  });
+  const fim = await apiGet(s, `/fleet/service_orders/${osId}.json`);
+  return { ok: fim.status !== 'pending', status: fim.status };
 }
 
 /** Lança um serviço numa OS de oficina terceirizada. sv = { setItemId, setItemText, status, productId, productText, valor, comments } */
