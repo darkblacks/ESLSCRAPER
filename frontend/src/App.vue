@@ -109,7 +109,6 @@ const TABS = [['cmd', 'Comando (fotos)'], ['xml', 'Lançamento de XML'], ['mnt',
       <div v-else key="app" class="app-body">
         <nav class="maintabs">
           <button v-for="[k, t] in TABS" :key="k" :class="{ active: view === k }" @click="view = k">{{ t }}</button>
-          <span class="tab-ink" :style="{ '--i': TABS.findIndex((x) => x[0] === view) }" />
         </nav>
         <Transition name="slide" mode="out-in">
           <KeepAlive>

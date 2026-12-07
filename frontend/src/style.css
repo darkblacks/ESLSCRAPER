@@ -154,8 +154,8 @@ main { padding: 22px; flex: 1; width: 100%; max-width: 1600px; margin: 0 auto; }
 .maintabs { position: relative; display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 0; margin-bottom: 18px; padding: 4px; border-radius: 12px; background: rgba(16, 23, 41, .7); border: 1px solid var(--line); width: fit-content; }
 .maintabs button { position: relative; z-index: 1; background: transparent; box-shadow: none; color: var(--muted); padding: 9px 18px; border-radius: 9px; white-space: nowrap; }
 .maintabs button:hover:not(:disabled) { transform: none; color: #fff; box-shadow: none; filter: none; }
-.maintabs button.active { color: #fff; }
-.tab-ink { position: absolute; z-index: 0; top: 4px; bottom: 4px; left: 4px; width: calc((100% - 8px) / 3); border-radius: 9px; background: linear-gradient(180deg, #3a76ff, var(--brand-deep)); box-shadow: 0 6px 18px rgba(47, 107, 255, .4); transform: translateX(calc(var(--i) * 100%)); transition: transform .35s var(--ease); }
+.maintabs button.active { color: #fff; background: linear-gradient(180deg, #3a76ff, var(--brand-deep)); }
+.maintabs button { transition: background .2s, color .2s; }
 
 /* ---------- abas Serviços / Peças ---------- */
 .xml { display: grid; gap: 14px; }
@@ -358,4 +358,4 @@ a.badge { text-decoration: none; }
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
 
-body{background:#0d121b}.bg-swirl{display:none}main{max-width:1800px}.topbar{background:#111722;backdrop-filter:none}.maintabs,.tab-ink{box-shadow:none}
+body{background:#0d121b}.bg-swirl{display:none}main{max-width:1800px}.topbar{background:#111722;backdrop-filter:none}.maintabs{box-shadow:none}
