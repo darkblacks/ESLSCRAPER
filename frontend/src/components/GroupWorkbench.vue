@@ -32,6 +32,17 @@ const search=(k,t)=>catalogLookup(k,t).then(rows=>rows.map(r=>map(k,r)));
 const types=[['corrective','Corretiva'],['preventive','Preventiva'],['preparation','Preparação'],['damage','Avaria'],['reform','Reforma'],['help','Socorro']];
 const statuses=[['fixed','Consertou / completou'],['cleaned','Lavou / limpou'],['regulated','Regulou / reparou'],['changed','Trocou'],['verified','Verificou']];
 const payments=['A PRAZO','CARTAO CREDITO','A VISTA'];
+// Tipo escolhido na hora de enviar o XML: automático (pelo layout) ou forçado — peça e serviço seguem caminhos diferentes no ESL
+const tipoEnvio=ref(sessionStorage.getItem('xml_tipo_envio')||'auto');
+function setTipoEnvio(t){tipoEnvio.value=t;sessionStorage.setItem('xml_tipo_envio',t);}
+const ehNfe=n=>/infNFe/i.test(n.xml||'');
+/** Troca peça ⇄ serviço de uma nota já lida (relê o XML no outro fluxo). NFS-e só pode ser serviço. */
+function trocarTipo(g,n,t){
+ if(active(g)||n.tipo===t||n.estado==='lendo')return;
+ if(t==='pecas'&&!ehNfe(n)){n.erro='NFS-e só pode ser lançada como serviço.';return;}
+ if(n.p&&!confirm(t==='servicos'?'Lançar esta NF-e como SERVIÇO? Vai para a OS do veículo, sem entrada no estoque. As edições desta nota serão refeitas.':'Lançar esta NF-e como PEÇA? Entra no estoque (pedido + NF de entrada). As edições desta nota serão refeitas.'))return;
+ preview(g,n,t);
+}
 const count=computed(()=>groups.reduce((s,g)=>s+g.notas.length,0));
 const running=computed(()=>jobs.value.filter(j=>!j.fim&&j.estado==='executando').length);
 const ready=(g,n)=>editable(n)&&!issues(g,n,prefs).length;
@@ -74,7 +85,10 @@ async function add(g,files){
    g.notas.push(n);
    try{
     n.xml=await f.text();
-    const tipo=detectXml(new DOMParser().parseFromString(n.xml,'application/xml'));
+    let tipo=detectXml(new DOMParser().parseFromString(n.xml,'application/xml'));
+    // escolha feita na hora do envio vale para os XMLs deste envio (NFS-e é sempre serviço)
+    if(tipoEnvio.value==='servicos')tipo='servicos';
+    else if(tipoEnvio.value==='pecas')tipo=tipo==='servicos'?'servicos':'pecas';
     if(tipo==='ambiguous'){n.estado='tipo';continue;}
     await preview(g,n,tipo);
    }catch(e){n.estado='erro';n.erro=e.message;}
@@ -208,16 +222,27 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
      </template>
     </fieldset>
     <p v-if="needsOs(g,prefs)&&g.osError" class="msg">{{ g.osError }}</p>
+    <div class="tipo-envio">
+     <span class="small muted">Estes XMLs são de:</span>
+     <div class="seg" role="radiogroup" aria-label="Tipo dos XMLs enviados">
+      <button v-for="[t,l] in [['auto','Automático'],['pecas','Peças'],['servicos','Serviços']]" :key="t" type="button" role="radio" :aria-checked="tipoEnvio===t" :class="{on:tipoEnvio===t}" @click="setTipoEnvio(t)">{{ l }}</button>
+     </div>
+     <small class="muted">{{ tipoEnvio==='auto'?'NF-e → peças (estoque) · NFS-e → serviço (OS)':tipoEnvio==='pecas'?'NF-e entram como peças: pedido + NF de entrada no estoque':'Tudo como serviço: vai para a OS do veículo, sem estoque' }}</small>
+    </div>
     <label class="upload-mini" :class="{locked:active(g)||g.loading}" @dragover.prevent @drop.prevent="add(g,$event.dataTransfer.files)">
      <input type="file" hidden accept=".xml" multiple :disabled="active(g)||g.loading" @change="add(g,$event.target.files);$event.target.value=''" />
-     <b>{{ g.loading?'Lendo XMLs…':'＋ Arraste os XMLs aqui ou clique para escolher' }}</b><small class="muted">Pode misturar peças (NF-e) e serviços (NFS-e): o sistema separa sozinho</small>
+     <b>{{ g.loading?'Lendo XMLs…':'＋ Arraste os XMLs aqui ou clique para escolher' }}</b><small class="muted">{{ tipoEnvio==='auto'?'Pode misturar peças (NF-e) e serviços (NFS-e): o sistema separa sozinho':'Todos entram como '+(tipoEnvio==='pecas'?'peças':'serviço')+' — dá para trocar em cada nota' }}</small>
     </label>
     <details v-if="!active(g)"><summary class="muted small">Buscar XML pela chave de acesso</summary><BuscaXmlChave @files="f=>add(g,f)" /></details>
     <div class="notes-list">
      <p v-if="!g.notas.length" class="empty-notes muted">Nenhum documento importado</p>
      <template v-for="sec in sections(g)" :key="sec.t||'x'"><h4 class="sec-head"><span class="note-type" :class="sec.t">{{ sec.l }}</span><span class="muted small">{{ sec.notas.length }} nota(s){{ sec.d?' · '+sec.d:'' }}</span></h4>
      <article v-for="n in sec.notas" :key="n.ref" class="note-card" :class="{need:n.p&&editable(n)&&!ready(g,n)}">
-      <div class="note-top"><span class="note-type">{{ n.tipo==='pecas'?'NF-e':n.tipo==='servicos'?'NFS-e':'XML' }}</span><b>{{ n.doc?.numero||n.arquivo }}</b><strong>{{ n.doc?money(value(n)):'' }}</strong></div>
+      <div class="note-top"><span class="note-type">{{ ehNfe(n)?'NF-e':n.tipo==='servicos'?'NFS-e':'XML' }}</span><b>{{ n.doc?.numero||n.arquivo }}</b><strong>{{ n.doc?money(value(n)):'' }}</strong></div>
+      <div v-if="n.xml&&n.tipo&&!['lançada','lançando','na fila'].includes(n.estado)&&!n.p?.duplicidade?.bloqueado" class="seg tipo-nota" role="radiogroup" :aria-label="'Tipo da nota '+(n.doc?.numero||n.arquivo)">
+       <button type="button" role="radio" :aria-checked="n.tipo==='pecas'" :class="{on:n.tipo==='pecas'}" :disabled="active(g)||n.estado==='lendo'||!ehNfe(n)" :title="ehNfe(n)?'Peça: pedido de compra + NF de entrada no estoque (+ OS/baixa se escolher)':'NFS-e só pode ser serviço'" @click="trocarTipo(g,n,'pecas')">Peça</button>
+       <button type="button" role="radio" :aria-checked="n.tipo==='servicos'" :class="{on:n.tipo==='servicos'}" :disabled="active(g)||n.estado==='lendo'" title="Serviço: vai para a OS do veículo, sem estoque" @click="trocarTipo(g,n,'servicos')">Serviço</button>
+      </div>
       <div v-if="n.doc" class="note-sub">{{ n.fornecedor?.text||n.doc.emitente?.nome||n.doc.prestador?.nome }} · {{ n.itens?.length||n.doc.itens?.length||1 }} item(ns) · {{ n.p?.date||n.doc.date }}</div>
       <div v-if="n.estado==='tipo'" class="note-actions"><span>NF-e com ISSQN: classificar como</span><button @click="preview(g,n,'pecas')">Peças</button><button @click="preview(g,n,'servicos')">Serviço</button></div>
       <div v-else class="note-actions">
@@ -260,7 +285,6 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
        <small v-if="n.override?.completar" class="block muted">Entrada já feita: {{ n.override.novaOs?'cria OS nova e dá baixa':'aplica na OS e dá baixa' }}.</small>
        <button v-if="skip(n)&&n.p?.duplicidade?.refazivel&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'refazer')">Refazer como Pedido</button>
       <button v-if="skip(n)&&n.p?.duplicidade?.corrigivel&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'corrigir')">Corrigir pedido</button>
-      <button v-if="n.p&&n.tipo==='pecas'&&n.estado==='conferir'&&!active(g)" class="ghost small" @click="confirm('Reinterpretar a NF-e como serviço? As edições desta nota serão substituídas.')&&preview(g,n,'servicos')">Tratar como serviço</button>
       <button v-if="!n.p&&n.estado==='erro'&&n.tipo&&!active(g)" class="ghost small" @click="preview(g,n,n.tipo)">Tentar leitura novamente</button>
      </article></template>
     </div>
@@ -397,6 +421,6 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
 .note-card,.edit-item{border:1px solid #2c3747;border-radius:7px;padding:10px;background:#151e2b;display:grid;gap:7px;min-width:0}.note-top{justify-content:flex-start;flex-wrap:wrap}.note-top strong{margin-left:auto}.note-type{font-size:11px;background:#253a55;color:#b5d1ff;padding:3px 6px;border-radius:4px}.note-sub{font-size:12px;color:#a9b7c8;overflow-wrap:anywhere}
 .group-footer{border-top:1px solid #2a3546;padding-top:12px;margin-top:auto}.group-footer small{display:block;color:#a9b7c8}.group-progress progress{width:100%;accent-color:#528de4}.text-btn{border:0;background:none!important;box-shadow:none!important;padding:0!important;color:#a8c5f8!important;font-size:11px;text-align:left}
 .bench-overlay{position:fixed;inset:0;background:#000b;display:grid;place-items:center;padding:18px;z-index:100}.bench-dialog{width:min(940px,100%);max-height:92vh;background:#131b27;border:1px solid #35445a;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;color:#edf2f9}
-.bench-dialog>header,.bench-dialog>footer{padding:16px 20px;background:#172130}.bench-dialog>footer{justify-content:flex-end;border-top:1px solid #35445a}.dialog-body{padding:18px 20px;overflow:auto;display:grid;gap:12px}.dialog-body h3{margin:5px 0}.invoice-meta{display:flex;flex-wrap:wrap;gap:10px;color:#aab9ce;font-size:12px;overflow-wrap:anywhere}.advanced summary,.past-jobs summary{cursor:pointer;padding:8px 0}.pick-pop.solto{z-index:150!important}.sec-head{display:flex;gap:8px;align-items:center;margin:6px 0 0;font-size:13px}.note-type.pecas{background:#2f4a2a;color:#c6f0b5}.note-type.servicos{background:#4a3a1f;color:#ffd99a}.note-card.need{border-color:#6b5a2a}.classify{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.classify.one{grid-template-columns:1fr}.classify label{display:grid;gap:4px;font-size:12px;min-width:0}.item-list{display:grid;gap:6px}.item-row{display:grid;gap:6px;border-top:1px solid #253042;padding-top:6px}.item-title{display:flex;gap:8px;align-items:center;justify-content:space-between}.item-title>span{min-width:0;overflow-wrap:anywhere}.item-title select.mini{width:auto;max-width:190px;font-size:12px;padding:4px 6px}.ok-line{color:#8fd88a;margin:0}.note-card>button{justify-self:start}.classify .span2{grid-column:1/-1}.classify label.inline{display:flex;align-items:center;gap:8px}.classify input[type=checkbox]{width:auto}.same-os summary{cursor:pointer}.same-os .classify{margin-top:8px}select.need{border-color:var(--warn)}.seg{display:flex;gap:0;border:1px solid #39495f;border-radius:7px;overflow:hidden}.workbench .seg button{flex:1;background:#1a2636;color:#c2cfe2;border-radius:0;padding:8px 6px;font-size:12px}.workbench .seg button.on{background:#2c65b4;color:#fff;font-weight:600}.workbench .pick-value.empty,.bench-dialog .pick-value.empty{color:var(--muted)}.workbench .pick-value.need,.bench-dialog .pick-value.need{border-color:var(--warn);color:var(--warn)}.catalog-state{overflow-wrap:anywhere}.workbench button,.bench-dialog button{box-shadow:none;background:#2c65b4;border-radius:6px;transition:none}.workbench button.ghost,.bench-dialog button.ghost,.workbench .pick-value,.bench-dialog .pick-value{background:#1a2636;border:1px solid #39495f;color:#d8e3f3}.workbench button:hover,.bench-dialog button:hover{transform:none;box-shadow:none}
+.bench-dialog>header,.bench-dialog>footer{padding:16px 20px;background:#172130}.bench-dialog>footer{justify-content:flex-end;border-top:1px solid #35445a}.dialog-body{padding:18px 20px;overflow:auto;display:grid;gap:12px}.dialog-body h3{margin:5px 0}.invoice-meta{display:flex;flex-wrap:wrap;gap:10px;color:#aab9ce;font-size:12px;overflow-wrap:anywhere}.advanced summary,.past-jobs summary{cursor:pointer;padding:8px 0}.pick-pop.solto{z-index:150!important}.sec-head{display:flex;gap:8px;align-items:center;margin:6px 0 0;font-size:13px}.note-type.pecas{background:#2f4a2a;color:#c6f0b5}.note-type.servicos{background:#4a3a1f;color:#ffd99a}.note-card.need{border-color:#6b5a2a}.classify{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.classify.one{grid-template-columns:1fr}.classify label{display:grid;gap:4px;font-size:12px;min-width:0}.item-list{display:grid;gap:6px}.item-row{display:grid;gap:6px;border-top:1px solid #253042;padding-top:6px}.item-title{display:flex;gap:8px;align-items:center;justify-content:space-between}.item-title>span{min-width:0;overflow-wrap:anywhere}.item-title select.mini{width:auto;max-width:190px;font-size:12px;padding:4px 6px}.ok-line{color:#8fd88a;margin:0}.note-card>button{justify-self:start}.classify .span2{grid-column:1/-1}.classify label.inline{display:flex;align-items:center;gap:8px}.classify input[type=checkbox]{width:auto}.same-os summary{cursor:pointer}.same-os .classify{margin-top:8px}select.need{border-color:var(--warn)}.seg{display:flex;gap:0;border:1px solid #39495f;border-radius:7px;overflow:hidden}.workbench .seg button{flex:1;background:#1a2636;color:#c2cfe2;border-radius:0;padding:8px 6px;font-size:12px}.workbench .seg button.on{background:#2c65b4;color:#fff;font-weight:600}.workbench .seg button:disabled{opacity:.45;cursor:not-allowed}.tipo-envio{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.tipo-envio .seg{min-width:280px}.tipo-nota{max-width:220px}.workbench .pick-value.empty,.bench-dialog .pick-value.empty{color:var(--muted)}.workbench .pick-value.need,.bench-dialog .pick-value.need{border-color:var(--warn);color:var(--warn)}.catalog-state{overflow-wrap:anywhere}.workbench button,.bench-dialog button{box-shadow:none;background:#2c65b4;border-radius:6px;transition:none}.workbench button.ghost,.bench-dialog button.ghost,.workbench .pick-value,.bench-dialog .pick-value{background:#1a2636;border:1px solid #39495f;color:#d8e3f3}.workbench button:hover,.bench-dialog button:hover{transform:none;box-shadow:none}
 @media(max-width:950px){.bench-grid{grid-template-columns:1fr}.bench-header{flex-wrap:wrap}}@media(max-width:500px){.classify,.group-fields,.edit-grid{grid-template-columns:1fr}.bench-overlay{padding:5px}.bench-tools{font-size:12px}}
 </style>

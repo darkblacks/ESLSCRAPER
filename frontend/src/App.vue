@@ -4,11 +4,10 @@ import { api, sessionId, setSession, authNeeded, chaveInvalida } from './api.js'
 import Admin from './components/Admin.vue';
 import Login from './components/Login.vue';
 import Explorer from './components/Explorer.vue';
-import Manutencao from './components/Manutencao.vue';
 import LancamentoXml from './components/LancamentoXml.vue';
 import ComandoLote from './components/ComandoLote.vue';
 
-const view = ref('cmd');
+const view = ref('xml'); // 1ª página: Lançamento de XML
 const emAdmin = location.pathname.replace(/\/+$/, '') === '/admin';
 const email = ref('');
 const commitEnabled = ref(false);
@@ -73,7 +72,7 @@ async function logout() {
   logado.value = false;
   authNeeded.value = null;
 }
-const TABS = [['cmd', 'Comando (fotos)'], ['xml', 'Lançamento de XML'], ['mnt', 'Manutenção · XML → OS'], ['explorer', 'Explorador de telas']];
+const TABS = [['xml', 'Lançamento de XML'], ['cmd', 'Comando (fotos)'], ['explorer', 'Explorador de telas']];
 </script>
 
 <template>
@@ -112,9 +111,8 @@ const TABS = [['cmd', 'Comando (fotos)'], ['xml', 'Lançamento de XML'], ['mnt',
         </nav>
         <Transition name="slide" mode="out-in">
           <KeepAlive>
-            <ComandoLote v-if="view === 'cmd'" :commit-enabled="commitEnabled" />
-            <LancamentoXml v-else-if="view === 'xml'" :commit-enabled="commitEnabled" />
-            <Manutencao v-else-if="view === 'mnt'" :commit-enabled="commitEnabled" />
+            <LancamentoXml v-if="view === 'xml'" :commit-enabled="commitEnabled" />
+            <ComandoLote v-else-if="view === 'cmd'" :commit-enabled="commitEnabled" />
             <Explorer v-else :commit-enabled="commitEnabled" />
           </KeepAlive>
         </Transition>
