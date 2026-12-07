@@ -74,24 +74,24 @@ export function issues(g,n,p) {
    if(!os&&!canCreateOs(g,n))f.push('Selecionar OS existente ou autorizar criação');
    const options=(n.p.osSugeridas||[]).filter(o=>o.status==='pending'&&plate(o.placa)===plate(v?.placa));
    if(!os&&!n.override.novaOs&&(options.length>1||(g.veiculo&&plate(g.veiculo.placa)===plate(v?.placa)&&g.osOptions.length>1)))f.push('Escolher OS aberta');
-   if(!os&&canCreateOs(g,n)&&!cfg.responsavel)f.push('Responsável (configurações)');
-   if(!os&&canCreateOs(g,n)&&!cfg.filialOs?.id)f.push('Filial da OS (configurações)');
+   if(!os&&canCreateOs(g,n)&&!cfg.responsavel)f.push('Responsável (topo da tela)');
+   if(!os&&canCreateOs(g,n)&&!cfg.filialOs?.id)f.push('Filial (topo da tela)');
    if(!os&&km&&(!/^\d+$/.test(km)||!Number.isSafeInteger(Number(km))))f.push('Hodômetro inválido');
    if(!os&&n.kmCorrecao){const r=n.kmCorrecao;if(!km||!n.kmConfirmado||r.conflitante||(r.min!=null&&Number(km)<r.min)||(r.max!=null&&Number(km)>r.max))f.push('Conferir hodômetro solicitado pelo ESL');}
  }
  if(n.tipo==='pecas'){
    if(!cfg.filial)f.push('Filial da NF');
    if(!d.emitente?.cnpj)f.push('CNPJ do fornecedor');
-   if(!cfg.almoxarifado?.id)f.push('Almoxarifado (configurações)');
+   if(!cfg.almoxarifado?.id)f.push('Almoxarifado das peças (topo da tela)');
    if(!n.itens.length)f.push('Itens da nota');
    for(const it of n.itens){
      const acao=it.acao||(cfg.duvida==='cadastrar'?'cadastrar':'');
-     if(acao==='existente'&&!it.produto?.id||!acao)f.push('Selecionar peça '+it.nItem);
-     if(acao==='cadastrar'&&(!it.novo.code||!it.novo.name||!it.novo.unitId||!(it.setItem||n.override.setItem||g.setItem||cfg.setItem)?.id||!(it.group||cfg.grupo)?.id))f.push('Cadastro da peça '+it.nItem);
+     if(acao==='existente'&&!it.produto?.id||!acao)f.push('Peça '+it.nItem+': escolher');
+     if(acao==='cadastrar'&&(!it.novo.code||!it.novo.name||!it.novo.unitId||!(it.setItem||n.override.setItem||g.setItem||cfg.setItem)?.id||!(it.group||cfg.grupo)?.id))f.push('Peça '+it.nItem+': conjunto/grupo/unidade');
    }
  } else {
    if(!d.prestador?.cnpj)f.push('CNPJ do prestador');
-   if(!(n.servico.setItem||n.override.setItem||g.setItem||cfg.setItem)?.id)f.push('Classificação do serviço');
+   if(!(n.servico.setItem||n.override.setItem||g.setItem||cfg.setItem)?.id)f.push('Conjunto / item do serviço');
    if(!(n.servico.produto||cfg.produto)?.id)f.push('Serviço do catálogo');
    if(!(Number(n.servico.valor)>0))f.push('Valor do serviço');
  }

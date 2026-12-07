@@ -55,9 +55,9 @@ test('padrões compartilhados de serviços preenchem nova OS de peças sem apaga
 test('avançado da NF elimina as três pendências e envia exatamente os valores editados',()=>{
  const g=createGroup(1),n=part(),p=copy(defaults);
  g.veiculo={placa:'FPB7D72'};g.aplicarOs=true;g.criarOs=true;
- assert.ok(issues(g,n,p).includes('Responsável (configurações)'));
- assert.ok(issues(g,n,p).includes('Filial da OS (configurações)'));
- assert.ok(issues(g,n,p).includes('Almoxarifado (configurações)'));
+ assert.ok(issues(g,n,p).includes('Responsável (topo da tela)'));
+ assert.ok(issues(g,n,p).includes('Filial (topo da tela)'));
+ assert.ok(issues(g,n,p).includes('Almoxarifado das peças (topo da tela)'));
  n.override={responsavel:'R',filialOs:{id:10,text:'SBC'},almoxarifado:{id:22,text:'PEÇAS SBC'},solicitante:{id:30,text:'Pessoa'},oficina:'own',condicao:'auto',comentarioOs:'OS test'};
  n.p.pagamento={condicao:'A VISTA'};
  assert.deepEqual(issues(g,n,p),[]);

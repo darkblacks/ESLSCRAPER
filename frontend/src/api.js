@@ -158,7 +158,7 @@ export async function warmCatalogs(force=false){
 }
 export function catalogInfo(){
  catalogRevision.value;const counts=kinds.map(k=>catalog(k)),total=counts.reduce((s,c)=>s+c.rows.size,0),at=Math.max(0,...counts.map(c=>c.loaded));
- return total?total+' registros locais · '+new Date(at).toLocaleString('pt-BR')+' · cobertura parcial / busca remota complementar'+(catalogErrors.value.length?' · falha de sincronização: '+catalogErrors.value.join(', '):''):'Catálogo local ainda não sincronizado';
+ return total?'Catálogo do ESL: '+total.toLocaleString('pt-BR')+' itens guardados neste navegador · atualizado em '+new Date(at).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})+(catalogErrors.value.length?' · não foi possível atualizar: '+catalogErrors.value.join(', '):'')+' · o que não estiver aqui é buscado direto no ESL':'Catálogo do ESL ainda não carregado — as buscas vão direto no ESL.';
 }
 export const api = {
   health: () => call('GET', '/api/health'),

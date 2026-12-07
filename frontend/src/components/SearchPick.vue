@@ -16,6 +16,7 @@ const props = defineProps({
   search: Function,
   localSearch: Function, // async (term) => [{ id, text, sub }]
   placeholder: String,
+  need: Boolean, // campo obrigatório ainda vazio: destaca em amarelo
   options: { type: Array, default: () => [] }, // sugestões prontas
 });
 const emit = defineEmits(['update:modelValue']);
@@ -122,7 +123,7 @@ function enter() {
 
 <template>
   <div ref="root" class="pick">
-    <button type="button" class="pick-value" :class="{ empty: !modelValue, on: open }" @click="open = !open">
+    <button type="button" class="pick-value" :class="{ empty: !modelValue, need: need && !modelValue, on: open }" @click="open = !open">
       {{ modelValue?.text || placeholder || 'Selecionar…' }}
     </button>
     <Teleport to="body">
