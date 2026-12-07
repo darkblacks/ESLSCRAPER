@@ -250,8 +250,8 @@ export async function findStorageInvoices(s, tipo, { numero, issuerId }) {
 }
 
 /** Cabeçalho do pedido de compra (sequence_code = nº do pedido, que vira o nº da NF de entrada com pedido). */
-export async function getPurchaseOrder(s, id) {
-  const o = await apiGet(s, `/purchase/order/products/${id}.json`);
+export async function getPurchaseOrder(s, id, kind = 'products') {
+  const o = await apiGet(s, `/purchase/order/${kind === 'services' ? 'services' : 'products'}/${id}.json`);
   return { id: o.id, numero: o.sequence_code, status: o.status, fornecedorId: o.provider_id, filialId: o.corporation_id, comentario: o.comments || '', condicaoPagamento: o.payment_condition || '' };
 }
 
@@ -261,13 +261,14 @@ export async function purchaseOrderItems(s, id) {
   return arr(r).map((x) => ({
     id: x.id, codigo: x.purchase_product_code, nome: x.purchase_product_name, quantidade: Number(x.amount),
     recebido: Number(x.amount_received || 0), valorUnitario: Number(x.unitary_value), total: Number(x.total_value),
+    amountRaw: x.amount, produtoId: x.purchase_product?.id ?? x.purchase_product_id ?? null,
   }));
 }
 
 /** NF de entrada (produtos) já ligada ao pedido de compra, se houver. */
-export async function findStorageInvoiceByOrder(s, issuerId, orderId) {
+export async function findStorageInvoiceByOrder(s, issuerId, orderId, kind = 'products') {
   const q = qs({ 'search[storage_invoices][issuer_id]': issuerId, per: 50 });
-  const list = arr(await apiGet(s, `/storage/invoice/products.json?${q}`).catch(() => []));
+  const list = arr(await apiGet(s, `/storage/invoice/${kind === 'services' ? 'services' : 'products'}.json?${q}`).catch(() => []));
   const x = list.find((i) => String(i.purchase_order_id) === String(orderId));
   return x ? { id: x.id, numero: x.number, tipo: x.invoice_type_formatted } : null;
 }

@@ -48,8 +48,9 @@ const filtrarPorLote = (l) => {
   carregar();
 };
 
-/** Nota inserida com sucesso, de peças, com pedido de compra (o PDF já salvo ou capturável agora). */
-const podeImprimir = (r) => r.status === 'concluido' && r.tipo === 'pecas' && !!r.pedidoId;
+/** Nota inserida com sucesso com pedido de compra e/ou OS (peças ou serviço) — imprime os dois juntos. */
+const podeImprimir = (r) => r.status === 'concluido' && !!(r.imprimivel?.length || r.pedidoId);
+const oQueImprime = (r) => (r.imprimivel || []).map((t) => (t === 'os' ? 'OS' : 'pedido de compra')).join(' + ') || 'pedido de compra';
 
 /** Carrega o PDF num iframe oculto e abre a impressão nativa do navegador (impressora da máquina do usuário). */
 function imprimirBlob(blob) {
@@ -123,7 +124,7 @@ async function imprimirTudo() {
     // sempre só as notas inseridas com sucesso; respeita lote, NF e período dos filtros
     const { blob, incluidos, faltaram } = await api.pedidosPdf({ lote: filtros.lote, nf: filtros.nf, de: filtros.de, ate: filtros.ate, status: 'concluido' });
     imprimirBlob(blob);
-    aviso.value = faltaram ? `${incluidos} pedido(s) enviados para impressão. Ficaram de fora: ${faltaram}` : `${incluidos} pedido(s) enviados para impressão.`;
+    aviso.value = faltaram ? `${incluidos} nota(s) (pedido + OS) enviadas para impressão. Ficaram de fora: ${faltaram}` : `${incluidos} nota(s) (pedido + OS) enviadas para impressão.`;
   } catch (e) {
     aviso.value = e.message;
   } finally {
@@ -170,7 +171,7 @@ async function imprimirTudo() {
         </button>
         <span class="spacer" />
         <button type="button" :disabled="!imprimiveis.length || !!imprimindo" @click="imprimirTudo"
-          :title="'Um PDF só com os pedidos de compra das notas inseridas com sucesso' + (filtros.lote ? ' do lote ' + filtros.lote : ' dos filtros')">
+          :title="'Um PDF só com pedido de compra + OS de cada nota inserida com sucesso' + (filtros.lote ? ' do lote ' + filtros.lote : ' dos filtros')">
           {{ imprimindo === 'tudo' ? 'Preparando…' : `Imprimir Tudo (${imprimiveis.length})` }}
         </button>
       </div>
@@ -195,7 +196,7 @@ async function imprimirTudo() {
               <td class="small">{{ r.usuario }}</td>
               <td>
                 <button v-if="podeImprimir(r)" type="button" class="ghost small" :disabled="!!imprimindo" @click="imprimir(r)"
-                  :title="r.temPdf ? 'Imprimir o pedido de compra' : 'O PDF ainda não foi capturado: gera agora pelo ESL e imprime'">
+                  :title="(r.temPdf ? 'Imprimir ' : 'Ainda não capturado: gera agora pelo ESL e imprime ') + oQueImprime(r)">
                   {{ imprimindo === r.docKey ? '…' : 'Imprimir' }}
                 </button>
                 <small v-if="podeImprimir(r) && r.impressaoErro" class="warnc block" :title="r.impressaoErro">PDF não capturado no lançamento</small>

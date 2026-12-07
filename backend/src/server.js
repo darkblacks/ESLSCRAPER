@@ -6,7 +6,6 @@ import {
   startLogin, submitCode, resendCode, getSession, closeSession, exportState,
   scrapeMenu, scrapeList, scrapeForm, insertRecord,
 } from './esl.js';
-import { previewXmls, lancarOS, historico } from './manutencao.js';
 import * as LK from './lookups.js';
 import { getCatalog } from './catalog.js';
 import * as LEDGER from './ledger.js';
@@ -220,20 +219,6 @@ app.post('/api/insert', requireSession, wrap(async (req, res) => {
 
 /* ---------------------- Manutenção (XML → OS) --------------------- */
 
-// { files: [ { name, content } ] }  (conteúdo do XML como texto)
-app.post('/api/manutencao/preview', requireSession, wrap(async (req, res) => {
-  const files = req.body?.files || [];
-  if (!files.length) return res.status(400).json({ error: 'Envie ao menos um XML.' });
-  res.json(await previewXmls(req.esl, files));
-}));
-
-app.post('/api/manutencao/lancar', requireSession, wrap(async (req, res) => {
-  const body = req.body || {};
-  if (body.commit && !commitOn()) return res.status(403).json({ error: 'Gravação desativada (ligue "gravação" no /admin ou ALLOW_COMMIT=true no .env).' });
-  res.json(await lancarOS(req.esl, body));
-}));
-
-app.get('/api/manutencao/historico', requireSession, (_req, res) => res.json(historico()));
 const look = (fn) => requireSessionWrap(async (req, res) => res.json(await fn(req.esl, req.query)));
 function requireSessionWrap(fn) {
   return [requireSession, wrap(fn)];
@@ -349,8 +334,8 @@ const enviarPdf = (res, pdf, nome) => {
 };
 // PDF único de vários pedidos ("Imprimir Tudo"): mesmos filtros do histórico, SEMPRE só notas concluídas.
 app.get('/api/xml/historico/pedidos.pdf', requireKnownSession, wrap(async (req, res) => {
-  const regs = IMP.filtrarHistorico(LEDGER.all(), { ...filtrosHist(req.query), tipo: 'pecas', status: 'concluido' })
-    .map(IMP.resumoHistorico).filter((r) => r.pedidoId)
+  const regs = IMP.filtrarHistorico(LEDGER.all(), { ...filtrosHist(req.query), status: 'concluido' })
+    .map(IMP.resumoHistorico).filter((r) => r.imprimivel.length) // peças e serviços: pedido de compra + OS
     .sort((a, b) => String(a.inicio).localeCompare(String(b.inicio))); // ordem em que foram lançadas
   const r = await IMP.pdfMesclado(req.esl, regs);
   res.set({ 'X-Pedidos-Incluidos': String(r.incluidas.length), 'X-Pedidos-Faltaram': encodeURIComponent(r.faltaram.map((f) => `NF ${f.numero}: ${f.motivo}`).join(' | ').slice(0, 1500)) });

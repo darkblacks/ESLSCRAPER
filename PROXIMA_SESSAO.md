@@ -2,6 +2,25 @@
 
 _Última atualização: 25/11/2026 (implantação do backend na VPS Foxya)._
 
+## 07/12/2026 — XML primeiro, Peça/Serviço visível, serviço com pedido e impressão pedido + OS
+
+- Removido o legado **Manutenção · XML → OS** (aba, `Manutencao.vue`, rotas `/api/manutencao/*`, `manutencao.js`).
+- **Lançamento de XML** é a 1ª aba e abre por padrão. Bancada: seletor "Estes XMLs são de: Automático | Peças | Serviços"
+  na área de envio (sessionStorage `xml_tipo_envio`; NFS-e é sempre serviço) e Peça | Serviço em cada nota.
+- **Serviço com pedido de compra** (mapeado no ESL em 07/12, só leitura; as NFs de serviço feitas à mão são tipo Pedido):
+  `entradaServico` em `lancamento-servicos.js`, antes da OS: Pedidos › Serviços (`purchase_order_service[...]`, item = serviço
+  do catálogo, qtd 1) → NF Entrada › Serviços "Com Pedido de Compra" (`#open-order-storage-invoice`,
+  `storage_invoice_service[purchase_order_id]`, busca "Nº Pedido:86 SAO MIGUEL") → comentário "PLACA X NF: n | marca" →
+  vínculo `POST /storage/invoice/services/:id/link_order_items {purchase_order_item_id, amount_received: amount do item}`
+  (sem almoxarifado) → conferência. Filial: `payload.filial` › filial da OS nova › tomador da NFS-e. Condição:
+  `payload.condicaoPagamento` ou A PRAZO. Checkpoint `etapas.entrada` (kind 'services'). `payload.entradaServico=false` pula.
+  Funções de `estoque.js` ganharam `kind` ('products' | 'services'; peças inalteradas).
+- **Impressão pedido + OS**: OS = `window.open('/fleet/service_orders/print?ids=<id>')` (HTML, 1 por vez, chama print()).
+  `documentosDaNota` → [pedido (products/services), OS]; arquivos `<id>.pdf`, `serv-<id>.pdf`, `os-<id>.pdf`. "Imprimir" e
+  "Imprimir Tudo" saem com pedido + OS de cada nota, peças e serviços.
+- **Não rodado com gravação.** Suíte completa não rodou nesta sessão (sem rede para dependências); impressão testada
+  com Chromium e ESL falso.
+
 ## 03/12/2026 — Comando ESL1 (notas por foto) + hodômetro automático + fechamento da OS
 
 - Aba **Comando (fotos)** (padrão ao abrir) e `src/comando.js`: o Claude lê fotos/PDF e devolve um texto `ESL1 {…}`

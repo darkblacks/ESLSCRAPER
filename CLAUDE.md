@@ -29,15 +29,14 @@ Automação do ESL Cloud da Transmassa (`https://transmassa.eslcloud.com.br`) vi
 | `src/server.js` | rotas Express, auth `X-API-Key`, sessão `X-Session-Id`, `/admin` (login do ESL, sem senha própria), rate limit, limites |
 | `src/config.js` | config em runtime (`.env` + `data/config.json` do /admin), CORS |
 | `src/esl.js` | sessões Playwright (1 contexto/página por usuário), login + código 2FA, keep-alive, `shutdown()` |
-| `src/lancamento-servicos.js` | aba XML de Serviços (OS + serviço; **não movimenta estoque**) |
+| `src/lancamento-servicos.js` | aba XML de Serviços (pedido de compra de serviço + NF de entrada de serviço + OS + serviço; **não movimenta estoque**) |
 | `src/lancamento-pecas.js` | aba XML de Peças (cadastro de peça, entrada no estoque, OS, baixa) |
 | `src/comando.js` | comando de texto **ESL1** (notas lidas de foto/PDF) → resolve no ESL → um lote por nota (até 4 juntos). Formato em `COMANDO.md` |
 | `src/lote.js` | lotes em memória, pausa quando o login cai, 2ª passada automática para erros retomáveis |
 | `src/ledger.js` | histórico `data/lancamentos-xml.json` com checkpoint por etapa (duplicidade + retomada), de-paras |
 | `src/nfe.js`, `src/nfse.js` | parsing de XML (NF-e 4.00; NFS-e Nacional/ABRASF/Paulistana) |
 | `src/os.js`, `src/estoque.js`, `src/lookups.js`, `src/ui.js` | telas do ESL (formulários, select2, modais) |
-| `src/manutencao.js` | módulo antigo XML→OS (aba Manutenção) |
-| `src/impressao.js` | PDF do pedido de compra (Ações › Imprimir do ESL) capturado em aba própria; filtros do histórico; PDF único |
+| `src/impressao.js` | PDF do pedido de compra + OS (Ações › Imprimir do ESL) capturados em aba própria; filtros do histórico; PDF único |
 | `src/pdf.js` | junta PDFs do Chromium (xref clássica) sem biblioteca externa |
 | `src/rate-limit.js` | limitador por IP em memória |
 | `test/*.test.js` | testes offline (`npm test`); `test/browser.smoke.js` (Chromium; `--esl` abre só a tela de login) |
@@ -48,7 +47,8 @@ Automação do ESL Cloud da Transmassa (`https://transmassa.eslcloud.com.br`) vi
    ESL — `lancarServico`/`lancarPecas` retornam antes de tocar a sessão; `/api/xml/lote` responde 403.
    Não ligue gravação nem faça lançamento real sem **autorização explícita do usuário**.
 2. Não criar OS, cadastrar peças, movimentar estoque, excluir registros ou alterar dados da Transmassa em testes.
-3. Fluxos (não simplificar): Serviços = duplicidade geral → OS ativa/nova → duplicidade na OS → serviço →
+3. Fluxos (não simplificar): Serviços = duplicidade geral → pedido de compra de serviço → NF de entrada de serviço
+   com pedido → OS ativa/nova → duplicidade na OS → serviço →
    comentário → conferência → histórico. Peças = duplicidade geral → peças cadastradas/cadastro → entrada no
    estoque → OS ativa/nova → duplicidade na OS → peças → comentário → baixa (ou conferência da baixa
    automática) → comentário da baixa → conferência → histórico. Cada nota = uma execução; lote = sequência.

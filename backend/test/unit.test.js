@@ -289,3 +289,17 @@ test('ID do lote: LOTE-AAAAMMDD-XXXX e a nota guarda o último e todos os lotes'
   assert.equal(L.get(key).lote, 'LOTE-20261126-AAAA');
   assert.deepEqual(L.get(key).lotes, ['LOTE-20261126-AAAA', 'LOTE-20261126-BBBB']);
 });
+
+/* ---------- impressão: pedido de compra + OS juntos (peças e serviços) ---------- */
+test('impressão: cada nota imprime pedido (peças ou serviço) e depois a OS', async () => {
+  const { documentosDaNota } = await import('../src/impressao.js');
+  const peca = documentosDaNota({ tipo: 'pecas', etapas: { entrada: { pedidoId: 62458, pedidoNumero: 4121 }, os: { id: 40923, numero: 3690 } } });
+  assert.deepEqual(peca.map((d) => d.tipo), ['pedido', 'os']);
+  assert.equal(peca[0].url, '/purchase/order/products/print?ids=62458');
+  assert.equal(peca[1].url, '/fleet/service_orders/print?ids=40923');
+  const serv = documentosDaNota({ tipo: 'servico', etapas: { entrada: { kind: 'services', pedidoId: 63283 }, os: { id: 40924 } } });
+  assert.equal(serv[0].url, '/purchase/order/services/print?ids=63283');
+  assert.match(serv[0].arquivo, /serv-63283\.pdf$/);
+  assert.deepEqual(documentosDaNota({ tipo: 'pecas', etapas: { entrada: { invoiceId: 1 } } }), []); // avulsa sem OS
+  assert.deepEqual(documentosDaNota({ tipo: 'pecas', etapas: { entrada: { pedidoId: 'x/../1' } } }), []); // id inválido não vira caminho
+});

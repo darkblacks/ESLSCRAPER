@@ -141,11 +141,23 @@ export async function setTipoEntrada(page, I, tipo, { opcional = false } = {}) {
  * Pedido de compra de peças (Compras › Pedidos › Produtos e peças).
  * o = { filial, providerId, providerText, date, time, paymentCondition, comments } — date/time viram data/hora da NF de entrada.
  */
-export async function createPurchaseOrder(s, o) {
-  const P = 'purchase_order_product';
+/**
+ * Peças e serviços usam as MESMAS telas no ESL, só mudam o caminho e o prefixo dos campos (mapeado em 07/12/2026:
+ * Pedidos › Serviços = /purchase/order/services, NF Entrada › Serviços = /storage/invoice/services, vínculo do item
+ * = Storage.Invoice.Mixins.OrderItem('services') → /storage/invoice/services/:id/link_order_items).
+ */
+export const KIND = {
+  products: { P: 'purchase_order_product', I: 'storage_invoice_product' },
+  services: { P: 'purchase_order_service', I: 'storage_invoice_service' },
+};
+const kindOk = (k) => (KIND[k] ? k : 'products');
+
+export async function createPurchaseOrder(s, o, kind = 'products') {
+  kind = kindOk(kind);
+  const P = KIND[kind].P;
   return withPage(s, async (page) =>
     withShot(page, async () => {
-      await open(page, '/purchase/order/products/new');
+      await open(page, `/purchase/order/${kind}/new`);
       await selectByLabel(page, `${P}[corporation_id]`, o.filial);
       await setSelect2(page, `${P}[provider_id]`, o.providerId, o.providerText);
       await setText(page, `${P}[order_at_date]`, o.date);
@@ -153,35 +165,37 @@ export async function createPurchaseOrder(s, o) {
       await setText(page, `${P}[deadline_at]`, o.date);
       if (o.paymentCondition) await setText(page, `${P}[payment_condition]`, o.paymentCondition);
       if (o.comments) await setText(page, `${P}[comments]`, o.comments);
-      return saveMainForm(page, /\/purchase\/order\/products\/(\d+)\/edit/);
+      return saveMainForm(page, new RegExp(`/purchase/order/${kind}/(\\d+)/edit`));
     })
   );
 }
 
 /** Corrige o cabeçalho de um pedido já criado (condição de pagamento / comentário em branco). Campos travados → avisa. */
-export async function updatePurchaseOrderHeader(s, orderId, o) {
-  const P = 'purchase_order_product';
+export async function updatePurchaseOrderHeader(s, orderId, o, kind = 'products') {
+  kind = kindOk(kind);
+  const P = KIND[kind].P;
   return withPage(s, async (page) =>
     withShot(page, async () => {
-      await open(page, `/purchase/order/products/${orderId}/edit`);
+      await open(page, `/purchase/order/${kind}/${orderId}/edit`);
       const travados = await page.evaluate((P) => [`${P}[payment_condition]`, `${P}[comments]`]
         .filter((n) => document.querySelector(`[name="${n}"]`)?.disabled), P);
       if (travados.length) return { aplicado: false, motivo: 'o ESL não deixa editar este pedido (já recebido?)' };
       if (o.paymentCondition != null) await setText(page, `${P}[payment_condition]`, o.paymentCondition);
       if (o.comments != null) await setText(page, `${P}[comments]`, o.comments);
-      await saveMainForm(page, /\/purchase\/order\/products\/(\d+)\/edit/);
+      await saveMainForm(page, new RegExp(`/purchase/order/${kind}/(\\d+)/edit`));
       return { aplicado: true };
     })
   );
 }
 
 /** Item do pedido de compra. it = { productId, productText, quantidade, valorUnitario, comments } */
-export async function addPurchaseOrderItem(s, orderId, it) {
+export async function addPurchaseOrderItem(s, orderId, it, kind = 'products') {
+  kind = kindOk(kind);
   return withPage(s, async (page) =>
     withShot(page, async () => {
       // já na tela deste pedido (item anterior acabou de ser salvo)? não recarrega
-      if (!new RegExp(`/purchase/order/products/${orderId}/edit`).test(page.url()) || await page.locator('.modal.in:visible, .swal2-popup:visible').count()) {
-        await open(page, `/purchase/order/products/${orderId}/edit`);
+      if (!new RegExp(`/purchase/order/${kind}/${orderId}/edit`).test(page.url()) || await page.locator('.modal.in:visible, .swal2-popup:visible').count()) {
+        await open(page, `/purchase/order/${kind}/${orderId}/edit`);
       }
       await openModal(page, 'Novo Item', 'purchase_item_modal');
       const sc = '#purchase_item_modal';
@@ -207,28 +221,30 @@ export async function addPurchaseOrderItem(s, orderId, it) {
  * NF de entrada "Com Pedido de Compra" (tipo Pedido). O ESL copia o cabeçalho do pedido.
  * o = { orderId, orderText } — orderText é o que o select2 mostra (nº do pedido). Devolve o id da NF de entrada.
  */
-export async function createStorageInvoiceFromOrder(s, o) {
+export async function createStorageInvoiceFromOrder(s, o, kind = 'products') {
+  kind = kindOk(kind);
+  const I = KIND[kind].I;
   return withPage(s, async (page) =>
     withShot(page, async () => {
-      await open(page, '/storage/invoice/products');
-      const novo = page.locator('a:visible, button:visible').filter({ hasText: /Novo nota fiscal de produto/i }).first();
+      await open(page, `/storage/invoice/${kind}`);
+      const novo = page.locator('a:visible, button:visible').filter({ hasText: /Novo nota fiscal de (produto|servi)/i }).first();
       await novo.waitFor({ state: 'visible', timeout: 10_000 });
       await novo.click();
       const opcao = page.locator('.dropdown-menu:visible a, .dropdown-menu:visible button, .dropdown-menu:visible li').filter({ hasText: /^\s*Com Pedido de Compra\s*$/i }).first();
-      await opcao.waitFor({ state: 'visible', timeout: 5000 });
-      await opcao.click();
+      if (await opcao.waitFor({ state: 'visible', timeout: 5000 }).then(() => true).catch(() => false)) await opcao.click();
+      else await page.evaluate(() => document.getElementById('open-order-storage-invoice')?.click()); // mesmo item do menu, pelo id
       const modal = page.locator('#storage-invoice-modal');
       await modal.waitFor({ state: 'visible', timeout: 10_000 });
       await page.waitForTimeout(300);
       // escolhe o pedido pela busca do próprio ESL (digita o nº e clica no resultado): o ESL precisa dos dados completos
       // do pedido que vêm da busca — injetar só id/texto quebra o handler dele (loadPurchaseOrderElements)
-      const esc = await select2Pesquisar(page, 'storage_invoice_product[purchase_order_id]', o.orderText, o.orderText, '#storage-invoice-modal');
+      const esc = await select2Pesquisar(page, `${I}[purchase_order_id]`, o.orderText, o.orderText, '#storage-invoice-modal');
       if (String(esc.valor) !== String(o.orderId)) {
         throw new Error(`Na busca do pedido ${o.orderText} o ESL trouxe outro pedido (id ${esc.valor}, esperado ${o.orderId}). Nada foi salvo.`);
       }
       await page.waitForTimeout(500);
       await capture(page, `pedido ${o.orderText} escolhido, antes de salvar a NF de entrada`);
-      const re = /\/storage\/invoice\/products\/(\d+)\/edit/;
+      const re = new RegExp(`/storage/invoice/${kind}/(\\d+)/edit`);
       const nav = page.waitForURL(re, { timeout: 25_000 }).catch(() => {});
       await clickAndConfirm(page, () => modal.locator('button:visible').filter({ hasText: /^\s*Salvar\s*$/ }).first().click());
       await nav;
@@ -246,13 +262,14 @@ export async function createStorageInvoiceFromOrder(s, o) {
 }
 
 /** Troca só o comentário da NF de entrada (em NF com pedido é o único campo do cabeçalho que o ESL deixa editar). */
-export async function setStorageInvoiceComments(s, invoiceId, comments) {
-  const I = 'storage_invoice_product';
+export async function setStorageInvoiceComments(s, invoiceId, comments, kind = 'products') {
+  kind = kindOk(kind);
+  const I = KIND[kind].I;
   return withPage(s, async (page) =>
     withShot(page, async () => {
-      await open(page, `/storage/invoice/products/${invoiceId}/edit`);
+      await open(page, `/storage/invoice/${kind}/${invoiceId}/edit`);
       await setText(page, `${I}[comments]`, comments);
-      await saveMainForm(page, /\/storage\/invoice\/products\/(\d+)\/edit/);
+      await saveMainForm(page, new RegExp(`/storage/invoice/${kind}/(\\d+)/edit`));
     })
   );
 }
@@ -284,14 +301,20 @@ export async function createStorageInvoice(s, h) {
  * Só usa quando a quantidade é < 1000 (o campo da tela não tem separador de milhar nesse caso — formato idêntico).
  * Devolve { ok:true } | { ok:false, motivo } — quem chama cai no caminho pela tela se não der.
  */
-export async function linkOrderItemRapido(s, invoiceId, it) {
+export async function linkOrderItemRapido(s, invoiceId, it, kind = 'products') {
+  kind = kindOk(kind);
   if (!(Number(it.quantidade) > 0 && Number(it.quantidade) < 1000)) return { ok: false, motivo: 'quantidade fora da faixa do modo rápido' };
+  // serviço: o ESL (link_order_item_service) manda { purchase_order_item_id, amount_received: <amount do item do pedido> },
+  // sem almoxarifado; peça: valor do campo da janela ("328,000") + almoxarifado
+  const data = kind === 'services'
+    ? { purchase_order_item_id: it.orderItemId, amount_received: it.amountRaw ?? String(it.quantidade) }
+    : { purchase_order_item_id: it.orderItemId, amount_received: brNum(it.quantidade, 3), warehouse_id: it.warehouseId };
   return withPage(s, async (page) => {
-    if (!/eslcloud\.com\.br\/storage\/invoice\/products\//.test(page.url())) await open(page, `/storage/invoice/products/${invoiceId}/edit`);
-    const r = await page.evaluate(({ invoiceId, data }) => new Promise((res) => {
+    if (!new RegExp(`eslcloud\\.com\\.br/storage/invoice/${kind}/`).test(page.url())) await open(page, `/storage/invoice/${kind}/${invoiceId}/edit`);
+    const r = await page.evaluate(({ invoiceId, data, kind }) => new Promise((res) => {
       try {
         if (typeof window.namespacedUrlFor !== 'function' || !window._ || !window._.prototype) return res({ ok: false, motivo: 'funções do ESL indisponíveis na tela' });
-        const url = window.namespacedUrlFor(`/storage/invoice/products/${invoiceId}/link_order_items`);
+        const url = window.namespacedUrlFor(`/storage/invoice/${kind}/${invoiceId}/link_order_items`);
         window._(url).postJSON({
           data,
           success: (_r, _st, xhr) => res({ ok: true, status: xhr?.status }),
@@ -301,7 +324,7 @@ export async function linkOrderItemRapido(s, invoiceId, it) {
       } catch (e) {
         res({ ok: false, motivo: e.message });
       }
-    }), { invoiceId, data: { purchase_order_item_id: it.orderItemId, amount_received: brNum(it.quantidade, 3), warehouse_id: it.warehouseId } });
+    }), { invoiceId, data, kind });
     return r;
   });
 }
