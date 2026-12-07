@@ -35,8 +35,10 @@ const payments=['A PRAZO','CARTAO CREDITO','A VISTA'];
 const count=computed(()=>groups.reduce((s,g)=>s+g.notas.length,0));
 const running=computed(()=>jobs.value.filter(j=>!j.fim&&j.estado==='executando').length);
 const ready=(g,n)=>editable(n)&&!issues(g,n,prefs).length;
-const pending=g=>g.notas.filter(n=>n.estado!=='lançada'&&!ready(g,n)).length;
-const remaining=g=>g.notas.filter(n=>n.estado!=='lançada');
+const pending=g=>remaining(g).filter(n=>!ready(g,n)).length;
+// Nota já lançada antes (ou XML repetido) não trava o grupo: fica de fora do envio.
+const skip=n=>n.estado==='bloqueada'&&!n.override?.refazer&&!n.override?.corrigir&&!n.override?.completar;
+const remaining=g=>g.notas.filter(n=>n.estado!=='lançada'&&!skip(n));
 const canSend=g=>!active(g)&&!g.loading&&remaining(g).length>0&&remaining(g).every(n=>ready(g,n));
 const osRef=o=>({id:o.id,text:'OS '+o.numero,placa:o.placa,sub:o.placa});
 const searchOs=async t=>(await api.serviceOrders(t,'pending')).filter(o=>o.status==='pending').map(osRef);
@@ -155,8 +157,17 @@ async function refresh(force=false){
 const cfgOf=(g,n)=>effectiveConfig(g,n,prefs);
 const setFallback=(g,n)=>n.override.setItem||g.setItem||cfgOf(g,n).setItem;
 const attn=n=>(n.itens||[]).filter(it=>it.situacao!=='certo');
-const sections=g=>[['pecas','Peças','NF-e · entram no estoque'],['servicos','Serviços','NFS-e · vão para a OS do veículo'],[null,'A classificar','']].map(([t,l,d])=>({t,l,d,notas:g.notas.filter(n=>t?n.tipo===t:!n.tipo)})).filter(s=>s.notas.length);
-const hint=g=>active(g)?'':g.loading?'Lendo XMLs…':!g.notas.length?'Arraste os XMLs: peças e serviços são separados sozinhos.':!remaining(g).length?'Todas as notas deste grupo já foram lançadas.':pending(g)?pending(g)+' nota(s) com campo faltando (em amarelo).':!props.commitEnabled?'Gravação no ESL desligada (modo simulação). Ative em ⚙ Admin.':'Tudo pronto para lançar.';
+const sections=g=>[['pecas','Peças',g.aplicarOs?'NF-e · estoque + OS + baixa':'NF-e · entram no estoque'],['servicos','Serviços','NFS-e · vão para a OS do veículo'],[null,'A classificar','']].map(([t,l,d])=>({t,l,d,notas:g.notas.filter(n=>t?n.tipo===t:!n.tipo)})).filter(s=>s.notas.length);
+const hint=g=>active(g)?'':g.loading?'Lendo XMLs…':!g.notas.length?'Arraste os XMLs: peças e serviços são separados sozinhos.':!remaining(g).length?'Nada novo para lançar neste grupo.':pending(g)?pending(g)+' nota(s) com campo faltando (em amarelo).':!props.commitEnabled?'Gravação no ESL desligada (modo simulação). Ative em ⚙ Admin.':'Tudo pronto para lançar.';
+const skipLabel=(g,n)=>n.duplicadoLocal?'Repetida · ignorada':n.p?.duplicidade?.completavel?(dest(g,n,prefs)==='os'?'Entrada feita · falta OS e baixa':'Já está no estoque'):'Já lançada · ignorada';
+const noteOsOpts=(g,n)=>{const v=effectiveVehicle(g,n);return n.osOpts||(n.p?.osSugeridas||[]).filter(o=>o.status==='pending'&&(!v||plate(o.placa)===plate(v.placa))).map(osRef);};
+async function noteVehicle(g,n,v){
+ n.override.veiculo=v;n.override.os=null;n.override.km='';n.kmCorrecao=null;n.kmConfirmado=false;n.osOpts=[];n.osErr='';
+ const t=(n.osReq||0)+1;n.osReq=t;if(!v?.placa)return;
+ try{const rows=await api.serviceOrders(v.placa,'pending');if(n.osReq!==t)return;n.osOpts=rows.filter(o=>plate(o.placa)===plate(v.placa)).map(osRef);if(n.osOpts.length===1)n.override.os=n.osOpts[0];}
+ catch(e){if(n.osReq===t)n.osErr=e.message;}
+}
+function noteOs(g,n,o){n.osReq=(n.osReq||0)+1;n.override.os=o;if(o?.placa&&plate(effectiveVehicle(g,n)?.placa)!==plate(o.placa))n.override.veiculo={placa:o.placa,text:o.placa};}
 function setCommonPref(k,v){prefs.pecas[k]=v;persistPrefs();}
 function useSetForAll(g,n,set){if(!set)return;for(const it of n.itens||[])if(it.acao==='cadastrar'&&!it.setItem)it.setItem=set;}
 function useGroupForAll(g,n,grp){if(!grp)return;for(const it of n.itens||[])if(it.acao==='cadastrar'&&!it.group)it.group=grp;}
@@ -186,13 +197,15 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
      <div class="os-toggle seg" role="radiogroup" aria-label="O que fazer com as peças"><button type="button" role="radio" :aria-checked="!g.aplicarOs" :class="{on:!g.aplicarOs}" @click="g.aplicarOs=false">Peças só no estoque</button><button type="button" role="radio" :aria-checked="g.aplicarOs" :class="{on:g.aplicarOs}" @click="g.aplicarOs=true">Peças no estoque + OS + baixa</button></div>
      <p class="muted small os-toggle">{{ g.aplicarOs ? 'As peças entram no estoque, são aplicadas na OS do veículo e baixadas.' : 'As peças só entram no estoque (não precisa de placa).' }} Serviços sempre vão para a OS do veículo.</p>
      <template v-if="needsOs(g,prefs)">
-     <p class="muted small os-toggle"><b>{{ g.aplicarOs ? 'Veículo / OS das notas deste grupo' : 'Veículo / OS dos serviços' }}</b> · cada nota já usa a placa/OS sugerida pelo XML; preencha aqui só para usar a mesma em todo o grupo.</p>
-     <label>Veículo<SearchPick :model-value="g.veiculo" @update:model-value="v=>groupVehicle(g,v)" :local-search="t=>local('vehicles',t)" :search="t=>search('vehicles',t)" placeholder="Placa ou frota" /><button v-if="g.veiculo" type="button" class="text-btn" @click="groupVehicle(g,null)">Limpar</button></label>
-     <label>OS existente<SearchPick :model-value="g.os" :options="g.osOptions" :search="searchOs" @update:model-value="o=>selectGroupOs(g,o)" placeholder="Buscar pelo número da OS" /><button v-if="g.os" type="button" class="text-btn" @click="g.os=null">Limpar OS</button></label>
-     <label class="inline os-toggle"><input type="checkbox" v-model="g.criarOs"/> Permitir criar OS se não houver aberta</label>
-     <label v-if="g.criarOs&&!g.os">Hodômetro <span class="muted">(opcional)</span><input v-model.trim="g.km" inputmode="numeric" placeholder="Não informado" /></label>
+     <label class="inline os-toggle"><input type="checkbox" v-model="g.criarOs"/> Criar OS nova quando o veículo não tiver OS aberta</label>
+     <details class="os-toggle same-os" :open="!!(g.veiculo||g.os)"><summary class="muted small">Usar o mesmo veículo / OS em todas as notas (opcional)</summary>
+      <div class="classify">
+       <label>Veículo<SearchPick :model-value="g.veiculo" @update:model-value="v=>groupVehicle(g,v)" :local-search="t=>local('vehicles',t)" :search="t=>search('vehicles',t)" placeholder="Placa ou frota" /><button v-if="g.veiculo" type="button" class="text-btn" @click="groupVehicle(g,null)">Limpar</button></label>
+       <label>OS aberta<SearchPick :model-value="g.os" :options="g.osOptions" :search="searchOs" @update:model-value="o=>selectGroupOs(g,o)" placeholder="Número da OS" /><button v-if="g.os" type="button" class="text-btn" @click="g.os=null">Limpar OS</button></label>
+       <label v-if="g.criarOs&&!g.os">Hodômetro <span class="muted">(opcional)</span><input v-model.trim="g.km" inputmode="numeric" placeholder="Não informado" /></label>
+      </div>
+     </details>
      </template>
-     <label><span>Conjunto / item padrão <span class="muted">(opcional)</span></span><SearchPick v-model="g.setItem" :local-search="t=>local('set-items',t)" :search="t=>search('set-items',t)" placeholder="Usar o sugerido em cada nota" /><button v-if="g.setItem" type="button" class="text-btn" @click="g.setItem=null">Limpar</button></label>
     </fieldset>
     <p v-if="needsOs(g,prefs)&&g.osError" class="msg">{{ g.osError }}</p>
     <label class="upload-mini" :class="{locked:active(g)||g.loading}" @dragover.prevent @drop.prevent="add(g,$event.dataTransfer.files)">
@@ -208,8 +221,9 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
       <div v-if="n.doc" class="note-sub">{{ n.fornecedor?.text||n.doc.emitente?.nome||n.doc.prestador?.nome }} · {{ n.itens?.length||n.doc.itens?.length||1 }} item(ns) · {{ n.p?.date||n.doc.date }}</div>
       <div v-if="n.estado==='tipo'" class="note-actions"><span>NF-e com ISSQN: classificar como</span><button @click="preview(g,n,'pecas')">Peças</button><button @click="preview(g,n,'servicos')">Serviço</button></div>
       <div v-else class="note-actions">
-       <span class="badge" :class="ready(g,n)||n.estado==='lançada'?'ok':n.estado==='erro'||(n.estado==='bloqueada'&&(!n.p?.duplicidade?.completavel||n.duplicadoLocal))?'err':'warn'">{{ n.estado==='lançada'?'Lançada':ready(g,n)?'Pronta':n.estado==='bloqueada'&&n.p?.duplicidade?.completavel&&!n.duplicadoLocal?'Entrada concluída':n.estado==='conferir'?'Conferir':n.estado }}</span>
-       <span v-if="n.doc" class="muted small">{{ dest(g,n,prefs)==='estoque'?'Estoque':effectiveOs(g,n)?.text||effectiveVehicle(g,n)?.placa||'Sem veículo' }}</span>
+       <span v-if="skip(n)" class="badge" :class="n.duplicadoLocal?'err':dest(g,n,prefs)==='os'&&n.p?.duplicidade?.completavel?'warn':'ok'">{{ skipLabel(g,n) }}</span>
+       <span v-else class="badge" :class="ready(g,n)||n.estado==='lançada'?'ok':n.estado==='erro'||(n.estado==='bloqueada'&&(!n.p?.duplicidade?.completavel||n.duplicadoLocal))?'err':'warn'">{{ n.estado==='lançada'?'Lançada':ready(g,n)?'Pronta':n.estado==='bloqueada'&&n.p?.duplicidade?.completavel&&!n.duplicadoLocal?'Entrada concluída':n.estado==='conferir'?'Conferir':n.estado }}</span>
+       <span v-if="n.doc&&!skip(n)&&!(editable(n)&&dest(g,n,prefs)==='os')" class="muted small">{{ dest(g,n,prefs)==='estoque'?'Estoque':effectiveOs(g,n)?.text||effectiveVehicle(g,n)?.placa||'Sem veículo' }}</span>
        <span class="spacer"/>
        <button v-if="n.p&&!active(g)&&n.estado!=='lançada'" class="ghost small" @click="openEditor(g,n)">Detalhes</button>
        <button v-if="!active(g)&&n.estado!=='lançada'" class="ghost small" :disabled="g.notas.indexOf(n)===0" @click="move(g,g.notas.indexOf(n),-1)" aria-label="Subir nota">↑</button>
@@ -217,6 +231,12 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
        <button v-if="!active(g)" class="ghost small" @click="remove(g,n)" aria-label="Remover nota">×</button>
       </div>
       <small v-if="n.erro" class="msg block">{{ n.erro }}</small>
+      <div v-if="n.p&&editable(n)&&dest(g,n,prefs)==='os'" class="classify">
+       <label>Veículo<SearchPick :model-value="effectiveVehicle(g,n)" @update:model-value="v=>noteVehicle(g,n,v)" :need="!effectiveVehicle(g,n)&&!effectiveOs(g,n)" :search="t=>search('vehicles',t)" :local-search="t=>local('vehicles',t)" placeholder="Placa ou frota" /></label>
+       <label>OS<SearchPick :model-value="effectiveOs(g,n)" :options="noteOsOpts(g,n)" :search="searchOs" @update:model-value="o=>noteOs(g,n,o)" :need="!effectiveOs(g,n)&&!canCreateOs(g,n)" :placeholder="canCreateOs(g,n)?'Nenhuma: cria OS nova':'Escolher OS aberta'" /></label>
+       <label v-if="!effectiveOs(g,n)&&!n.override.completar" class="inline span2"><input type="checkbox" :checked="canCreateOs(g,n)" @change="n.override.criarOs=$event.target.checked" /> Criar OS nova se o veículo não tiver OS aberta</label>
+       <small v-if="n.osErr" class="msg span2">{{ n.osErr }}</small>
+      </div>
       <div v-if="n.p&&editable(n)&&n.tipo==='servicos'" class="classify">
        <label>Serviço do catálogo<SearchPick v-model="n.servico.produto" :need="!(n.servico.produto||cfgOf(g,n).produto)" :options="n.p.classificacao?.service?.options||[]" :search="t=>search('products:service',t)" :local-search="t=>local('products:service',t)" :placeholder="cfgOf(g,n).produto?.text?'Padrão: '+cfgOf(g,n).produto.text:'Escolher serviço'" /></label>
        <label>Conjunto / item<SearchPick v-model="n.servico.setItem" :need="!(n.servico.setItem||setFallback(g,n))" :options="n.p.classificacao?.set?.options||[]" :search="t=>search('set-items',t)" :local-search="t=>local('set-items',t)" :placeholder="setFallback(g,n)?.text?'Padrão: '+setFallback(g,n).text:'Escolher conjunto / item'" /></label>
@@ -234,12 +254,12 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
         </div>
        </div>
       </div>
-      <small v-if="n.p&&(editable(n)||(n.estado==='bloqueada'&&(!n.p?.duplicidade?.completavel||n.duplicadoLocal)))&&issues(g,n,prefs).length" class="warnc block">{{ issues(g,n,prefs).join(' · ') }}</small>
-      <button v-if="n.estado==='bloqueada'&&n.p?.duplicidade?.completavel&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'completar')">Completar OS e baixa (sem nova entrada)</button>
-       <button v-if="n.estado==='bloqueada'&&n.p?.duplicidade?.completavel&&!n.p.duplicidade.completavel.osId&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'completar',true)">Criar nova OS + baixa (sem nova entrada)</button>
-       <small v-if="n.override?.completar" class="block muted">Entrada existente: {{ n.override.novaOs?'nova OS e baixa':'somente OS e baixa' }}.</small>
-       <button v-if="n.estado==='bloqueada'&&n.p?.duplicidade?.refazivel&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'refazer')">Refazer como Pedido</button>
-      <button v-if="n.estado==='bloqueada'&&n.p?.duplicidade?.corrigivel&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'corrigir')">Corrigir pedido</button>
+      <small v-if="n.p&&skip(n)" class="muted block">{{ n.duplicadoLocal?'O mesmo XML já está nesta bancada. Não será enviado de novo.':n.p.duplicidade?.completavel&&dest(g,n,prefs)==='os'?'A entrada no estoque já foi feita. Para aplicar na OS e dar baixa, use o botão abaixo; senão ela fica de fora do envio.':((n.p.duplicidade?.motivos||[]).join(' ')||'Esta nota já foi lançada.')+' Não será enviada de novo.' }}</small>
+      <small v-else-if="n.p&&editable(n)&&issues(g,n,prefs).length" class="warnc block">Falta: {{ issues(g,n,prefs).join(' · ') }}</small>
+      <button v-if="skip(n)&&n.p?.duplicidade?.completavel&&dest(g,n,prefs)==='os'&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'completar')">Aplicar na OS e dar baixa (sem nova entrada)</button>
+       <small v-if="n.override?.completar" class="block muted">Entrada já feita: {{ n.override.novaOs?'cria OS nova e dá baixa':'aplica na OS e dá baixa' }}.</small>
+       <button v-if="skip(n)&&n.p?.duplicidade?.refazivel&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'refazer')">Refazer como Pedido</button>
+      <button v-if="skip(n)&&n.p?.duplicidade?.corrigivel&&!n.duplicadoLocal&&!active(g)" class="ghost small" @click="recover(g,n,'corrigir')">Corrigir pedido</button>
       <button v-if="n.p&&n.tipo==='pecas'&&n.estado==='conferir'&&!active(g)" class="ghost small" @click="confirm('Reinterpretar a NF-e como serviço? As edições desta nota serão substituídas.')&&preview(g,n,'servicos')">Tratar como serviço</button>
       <button v-if="!n.p&&n.estado==='erro'&&n.tipo&&!active(g)" class="ghost small" @click="preview(g,n,n.tipo)">Tentar leitura novamente</button>
      </article></template>
@@ -377,6 +397,6 @@ onBeforeUnmount(()=>{stopped=true;clearInterval(timer);clearInterval(catalogTime
 .note-card,.edit-item{border:1px solid #2c3747;border-radius:7px;padding:10px;background:#151e2b;display:grid;gap:7px;min-width:0}.note-top{justify-content:flex-start;flex-wrap:wrap}.note-top strong{margin-left:auto}.note-type{font-size:11px;background:#253a55;color:#b5d1ff;padding:3px 6px;border-radius:4px}.note-sub{font-size:12px;color:#a9b7c8;overflow-wrap:anywhere}
 .group-footer{border-top:1px solid #2a3546;padding-top:12px;margin-top:auto}.group-footer small{display:block;color:#a9b7c8}.group-progress progress{width:100%;accent-color:#528de4}.text-btn{border:0;background:none!important;box-shadow:none!important;padding:0!important;color:#a8c5f8!important;font-size:11px;text-align:left}
 .bench-overlay{position:fixed;inset:0;background:#000b;display:grid;place-items:center;padding:18px;z-index:100}.bench-dialog{width:min(940px,100%);max-height:92vh;background:#131b27;border:1px solid #35445a;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;color:#edf2f9}
-.bench-dialog>header,.bench-dialog>footer{padding:16px 20px;background:#172130}.bench-dialog>footer{justify-content:flex-end;border-top:1px solid #35445a}.dialog-body{padding:18px 20px;overflow:auto;display:grid;gap:12px}.dialog-body h3{margin:5px 0}.invoice-meta{display:flex;flex-wrap:wrap;gap:10px;color:#aab9ce;font-size:12px;overflow-wrap:anywhere}.advanced summary,.past-jobs summary{cursor:pointer;padding:8px 0}.pick-pop.solto{z-index:150!important}.sec-head{display:flex;gap:8px;align-items:center;margin:6px 0 0;font-size:13px}.note-type.pecas{background:#2f4a2a;color:#c6f0b5}.note-type.servicos{background:#4a3a1f;color:#ffd99a}.note-card.need{border-color:#6b5a2a}.classify{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.classify.one{grid-template-columns:1fr}.classify label{display:grid;gap:4px;font-size:12px;min-width:0}.item-list{display:grid;gap:6px}.item-row{display:grid;gap:6px;border-top:1px solid #253042;padding-top:6px}.item-title{display:flex;gap:8px;align-items:center;justify-content:space-between}.item-title>span{min-width:0;overflow-wrap:anywhere}.item-title select.mini{width:auto;max-width:190px;font-size:12px;padding:4px 6px}.ok-line{color:#8fd88a;margin:0}.note-card>button{justify-self:start}select.need{border-color:var(--warn)}.seg{display:flex;gap:0;border:1px solid #39495f;border-radius:7px;overflow:hidden}.workbench .seg button{flex:1;background:#1a2636;color:#c2cfe2;border-radius:0;padding:8px 6px;font-size:12px}.workbench .seg button.on{background:#2c65b4;color:#fff;font-weight:600}.workbench .pick-value.empty,.bench-dialog .pick-value.empty{color:var(--muted)}.workbench .pick-value.need,.bench-dialog .pick-value.need{border-color:var(--warn);color:var(--warn)}.catalog-state{overflow-wrap:anywhere}.workbench button,.bench-dialog button{box-shadow:none;background:#2c65b4;border-radius:6px;transition:none}.workbench button.ghost,.bench-dialog button.ghost,.workbench .pick-value,.bench-dialog .pick-value{background:#1a2636;border:1px solid #39495f;color:#d8e3f3}.workbench button:hover,.bench-dialog button:hover{transform:none;box-shadow:none}
+.bench-dialog>header,.bench-dialog>footer{padding:16px 20px;background:#172130}.bench-dialog>footer{justify-content:flex-end;border-top:1px solid #35445a}.dialog-body{padding:18px 20px;overflow:auto;display:grid;gap:12px}.dialog-body h3{margin:5px 0}.invoice-meta{display:flex;flex-wrap:wrap;gap:10px;color:#aab9ce;font-size:12px;overflow-wrap:anywhere}.advanced summary,.past-jobs summary{cursor:pointer;padding:8px 0}.pick-pop.solto{z-index:150!important}.sec-head{display:flex;gap:8px;align-items:center;margin:6px 0 0;font-size:13px}.note-type.pecas{background:#2f4a2a;color:#c6f0b5}.note-type.servicos{background:#4a3a1f;color:#ffd99a}.note-card.need{border-color:#6b5a2a}.classify{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.classify.one{grid-template-columns:1fr}.classify label{display:grid;gap:4px;font-size:12px;min-width:0}.item-list{display:grid;gap:6px}.item-row{display:grid;gap:6px;border-top:1px solid #253042;padding-top:6px}.item-title{display:flex;gap:8px;align-items:center;justify-content:space-between}.item-title>span{min-width:0;overflow-wrap:anywhere}.item-title select.mini{width:auto;max-width:190px;font-size:12px;padding:4px 6px}.ok-line{color:#8fd88a;margin:0}.note-card>button{justify-self:start}.classify .span2{grid-column:1/-1}.classify label.inline{display:flex;align-items:center;gap:8px}.classify input[type=checkbox]{width:auto}.same-os summary{cursor:pointer}.same-os .classify{margin-top:8px}select.need{border-color:var(--warn)}.seg{display:flex;gap:0;border:1px solid #39495f;border-radius:7px;overflow:hidden}.workbench .seg button{flex:1;background:#1a2636;color:#c2cfe2;border-radius:0;padding:8px 6px;font-size:12px}.workbench .seg button.on{background:#2c65b4;color:#fff;font-weight:600}.workbench .pick-value.empty,.bench-dialog .pick-value.empty{color:var(--muted)}.workbench .pick-value.need,.bench-dialog .pick-value.need{border-color:var(--warn);color:var(--warn)}.catalog-state{overflow-wrap:anywhere}.workbench button,.bench-dialog button{box-shadow:none;background:#2c65b4;border-radius:6px;transition:none}.workbench button.ghost,.bench-dialog button.ghost,.workbench .pick-value,.bench-dialog .pick-value{background:#1a2636;border:1px solid #39495f;color:#d8e3f3}.workbench button:hover,.bench-dialog button:hover{transform:none;box-shadow:none}
 @media(max-width:950px){.bench-grid{grid-template-columns:1fr}.bench-header{flex-wrap:wrap}}@media(max-width:500px){.classify,.group-fields,.edit-grid{grid-template-columns:1fr}.bench-overlay{padding:5px}.bench-tools{font-size:12px}}
 </style>
